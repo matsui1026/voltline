@@ -1,6 +1,6 @@
 // Three.js renderer: neon city, track ribbon, hover craft, effects, chase camera.
 import * as THREE from 'three';
-import { C } from './sim.js';
+import { C } from './sim.js?v=5';
 
 function canvasTex(w, h, draw, repeat) {
   const c = document.createElement('canvas');
@@ -413,10 +413,32 @@ export async function createRenderer(canvas, quality) {
       const b = new THREE.Mesh(boltG, boltM); b.scale.set(1, 1, 3.5); b.visible = false; dyn.add(b); boltPool.push(b);
     }
     const k = race.local || race.karts[0];
-    camH = k.h;
-    camPos.set(k.x - Math.sin(k.h) * 22, 12, k.z - Math.cos(k.h) * 22);
+    // intro: start in front of the craft, looking back at it, and swing round behind during the countdown
+    camH = k.h + Math.PI * 0.85;
+    camPos.set(k.x + Math.sin(k.h) * 12 + Math.cos(k.h) * 5, 4.5, k.z + Math.cos(k.h) * 12 - Math.sin(k.h) * 5);
     camLook.set(k.x, 1, k.z);
-    fov = 70;
+    fov = 60;
+    ghost = null;
+  };
+
+  // Translucent ghost craft for time trial.
+  let ghost = null;
+  R.setGhost = (on) => {
+    if (!dyn) return;
+    if (ghost) { dyn.remove(ghost.g); ghost = null; }
+    if (!on) return;
+    ghost = buildCraft('#ffffff');
+    ghost.g.traverse(o => {
+      if (o.material) { o.material = o.material.clone(); o.material.transparent = true; o.material.opacity = 0.28; o.material.depthWrite = false; }
+    });
+    ghost.flame.visible = false; ghost.under.visible = false;
+    ghost.g.visible = false;
+    dyn.add(ghost.g);
+  };
+  R.updateGhost = (x, z, h, visible) => {
+    if (!ghost) return;
+    ghost.g.visible = visible;
+    if (visible) { ghost.g.position.set(x, 0.75 + Math.sin(time * 3) * 0.07, z); ghost.g.rotation.y = h; }
   };
 
   R.shake = (a) => { camShake = Math.max(camShake, a); };
@@ -489,10 +511,10 @@ export async function createRenderer(canvas, quality) {
     const k = focus;
     if (!k) return;
     const boosting = k.boostT > 0, sp01 = Math.max(0, k.speed) / C.MAX;
-    camH += Math.atan2(Math.sin(k.h - camH), Math.cos(k.h - camH)) * Math.min(1, dt * (k.spinT > 0 ? 2 : 5.5));
+    camH += Math.atan2(Math.sin(k.h - camH), Math.cos(k.h - camH)) * Math.min(1, dt * (race.state === 'count' ? 1.3 : k.spinT > 0 ? 2 : 5.5));
     const back = 8.4 + sp01 * 1.2 + (boosting ? 1.4 : 0), up = 3.6;
     const tx = k.x - Math.sin(camH) * back, tz = k.z - Math.cos(camH) * back;
-    const a = Math.min(1, dt * 9);
+    const a = Math.min(1, dt * (race.state === 'count' ? 1.6 : 9));
     camPos.x += (tx - camPos.x) * a; camPos.z += (tz - camPos.z) * a; camPos.y += (up - camPos.y) * Math.min(1, dt * 4);
     camLook.x += (k.x + Math.sin(k.h) * 7 - camLook.x) * Math.min(1, dt * 12);
     camLook.z += (k.z + Math.cos(k.h) * 7 - camLook.z) * Math.min(1, dt * 12);

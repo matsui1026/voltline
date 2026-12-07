@@ -1,8 +1,8 @@
 // Race simulation: craft physics, drift boosts, items, AI, and network state hooks.
-import { wrapAngle } from './track.js';
+import { wrapAngle } from './track.js?v=5';
 
 export const C = {
-  MAX: 46, ACC: 26, BRAKE: 55, TURN: 1.75, KMH: 6,
+  MAX: 43, ACC: 24, BRAKE: 55, TURN: 1.5, KMH: 6,
   TIER: [0.6, 1.4, 2.4], TIER_BOOST: [0, 0.7, 1.3, 2.2],
   RADIUS: 1.5,
 };
@@ -33,13 +33,17 @@ function pickItem(rank01) {
 
 // roster: [{id, name, color, kind:'local'|'ai'|'remote'}]; authority: this client simulates AI craft.
 // hooks: sfx(name, kart), net(type, data), local(type, kart, data)
-export function createRace(track, roster, authority, hooks) {
+// opts: {laps, items:bool, difficulty:'easy'|'normal'|'hard', startItems:number (surge stock for time trial)}
+const DIFF = { easy: -0.08, normal: -0.02, hard: 0.035 };
+export function createRace(track, roster, authority, hooks, opts) {
+  opts = opts || {};
   const def = track.def;
   const race = {
-    track, laps: def.laps, karts: [], traps: [], bolts: [], time: 0, countT: 3.8, state: 'count',
-    boxes: track.boxes.map(b => ({ x: b.x, z: b.z, t: 0 })),
+    track, laps: opts.laps || def.laps, karts: [], traps: [], bolts: [], time: 0, countT: 3.8, state: 'count',
+    boxes: opts.items === false ? [] : track.boxes.map(b => ({ x: b.x, z: b.z, t: 0 })),
     pads: track.pads, lastCount: 4, uid: 0, local: null,
   };
+  const diff = DIFF[opts.difficulty] != null ? DIFF[opts.difficulty] : DIFF.normal;
 
   roster.forEach((r, slot) => {
     const g = track.grid(slot);
@@ -51,7 +55,7 @@ export function createRace(track, roster, authority, hooks) {
       idx: g.i, lat: 0, lastS: 0, dist: 0, lap: 0, pos: slot + 1,
       drifting: false, driftDir: 0, driftAmt: 0, charge: 0, tier: 0, driftLock: false, hop: 0,
       boostT: 0, spinT: 0, spin: 0, inv: 0, shield: 0, stormT: 0,
-      item: null, rollT: 0, slipAcc: 0, slip: false, offroad: false, wrongWay: false,
+      item: null, itemN: 0, rollT: 0, slipAcc: 0, lapStart: 0, lapTimes: [], bestLap: null, slip: false, offroad: false, wrongWay: false,
       padCd: 0, wallCd: 0, bumpCd: 0, launchAt: -1,
       finished: false, finishTime: null, gone: false,
       topMul: 1, turnMul: 1, aiLat: 0, aiT: 0, aiItemT: 0, aiBase: 1,
@@ -61,11 +65,14 @@ export function createRace(track, roster, authority, hooks) {
     k.idx = loc.i; k.lat = loc.lat; k.lastS = loc.s;
     k.dist = loc.s > track.len / 2 ? loc.s - track.len : loc.s;
     if (k.ai) {
-      k.aiBase = 0.94 + 0.022 * (slot % 5) + Math.random() * 0.015;
-      k.turnMul = 1.3;
+      k.aiBase = 0.95 + diff + 0.02 * (slot % 5) + Math.random() * 0.015;
+      k.turnMul = 1.25;
       k.aiLat = (Math.random() * 2 - 1) * track.half * 0.5;
     }
-    if (r.kind === 'local') race.local = k;
+    if (r.kind === 'local') {
+      race.local = k;
+      if (opts.startItems) { k.item = 'surge'; k.itemN = opts.startItems; }
+    }
     race.karts.push(k);
   });
 
@@ -91,7 +98,7 @@ export function createRace(track, roster, authority, hooks) {
   function useItem(k) {
     const it = k.item;
     if (!it || k.rollT > 0 || k.spinT > 0) return;
-    k.item = null;
+    if (k.itemN > 1) k.itemN--; else { k.item = null; k.itemN = 0; }
     sfx('item_use', k);
     if (it === 'surge') boost(k, 1.5);
     else if (it === 'overdrive') boost(k, 3.6);
@@ -130,7 +137,7 @@ export function createRace(track, roster, authority, hooks) {
     for (let q = 2; q < far; q += 2) c = Math.max(c, Math.abs(tr.curv[(k.idx + q) % n]));
     // fastest speed at which the craft can still follow the upcoming curvature with grip steering
     const T = C.TURN * k.turnMul * 0.85;
-    const vmax = T / (c + T * 0.3 / C.MAX);
+    const vmax = T / (c + T * 0.22 / C.MAX);
     // rubber band against the best human
     let lead = -1e9;
     for (const o of race.karts) if (!o.ai && !o.gone) lead = Math.max(lead, o.dist);
@@ -211,9 +218,12 @@ export function createRace(track, roster, authority, hooks) {
     // Drift turn rate is relative to grip: inner steer = 1.25x, neutral = 0.7x, counter-steer = 0.15x.
     // Hard grip cornering scrubs speed; drifting keeps it (that is the reason to drift).
     k.driftAmt += ((k.drifting ? 1 : 0) - k.driftAmt) * Math.min(1, dt * (k.drifting ? 4.5 : 7));
-    const gripMax = C.TURN * k.turnMul * (1 - 0.3 * clamp(sp01, 0, 1));
+    // Drift never out-turns grip by much: inner steer = 1.05x grip max, neutral = 0.38x (a wide, lazy arc),
+    // counter-steer = 0 (holds the line). With tilt, "drift + the tilt you already have" ≈ the corner you wanted.
+    const gripMax = C.TURN * k.turnMul * (1 - 0.22 * clamp(sp01, 0, 1));
     const grip = k.steer * gripMax;
-    const arc = k.driftDir * gripMax * (0.7 + 0.55 * k.steer * k.driftDir);
+    const sd = k.steer * k.driftDir;
+    const arc = k.driftDir * gripMax * Math.max(0, sd >= 0 ? 0.38 + 0.67 * sd : 0.38 + 0.38 * sd);
     let turn = grip + (arc - grip) * k.driftAmt;
     turn *= clamp(k.speed / 10, -1, 1);
     k.h = wrapAngle(k.h - turn * dt);
@@ -262,11 +272,16 @@ export function createRace(track, roster, authority, hooks) {
     const lap = Math.max(0, Math.floor(k.dist / tr.len));
     if (lap > k.lap) {
       k.lap = lap;
+      const lt = race.time - k.lapStart;
+      k.lapStart = race.time;
+      const isBest = k.bestLap == null || lt < k.bestLap;
+      if (!k.finished) { k.lapTimes.push(lt); if (isBest) k.bestLap = lt; }
       if (lap >= race.laps && !k.finished) {
-        k.finished = true; k.finishTime = race.time; k.ai = true; k.aiBase = 0.8; k.turnMul = 1.3;
-        net('finish', { k: k.id, t: Math.round(race.time * 1000) });
-        localEv('finish', k);
-      } else localEv('lap', k, lap);
+        k.finished = true; k.finishTime = race.time; k.ai = true; k.aiBase = 0.8; k.turnMul = 1.25;
+        k.drifting = false; k.item = null; k.itemN = 0;
+        net('finish', { k: k.id, t: Math.round(race.time * 1000), b: Math.round(k.bestLap * 1000) });
+        localEv('finish', k, { lap, lt, isBest });
+      } else if (!k.finished) localEv('lap', k, { lap, lt, isBest });
     }
 
     // boost pads, item boxes, traps
@@ -303,7 +318,7 @@ export function createRace(track, roster, authority, hooks) {
 
     // visuals
     const da = k.driftAmt;
-    const yawT = -k.driftDir * 0.38 * da - k.steer * 0.1 * (1 - da);
+    const yawT = -k.driftDir * 0.3 * da - k.steer * 0.08 * (1 - da);
     k.yawVis += (yawT - k.yawVis) * Math.min(1, dt * 7);
     k.lean += ((k.driftDir * 0.28 * da + k.steer * 0.22 * (1 - da)) * clamp(sp01, 0, 1) - k.lean) * Math.min(1, dt * 7);
   }
@@ -431,7 +446,7 @@ export function createRace(track, roster, authority, hooks) {
     else if (type === 'storm') applyStorm(d.o, d.d);
     else if (type === 'finish') {
       const k = byId(d.k);
-      if (k && !k.owned && !k.finished) { k.finished = true; k.finishTime = d.t / 1000; }
+      if (k && !k.owned && !k.finished) { k.finished = true; k.finishTime = d.t / 1000; if (d.b) k.bestLap = d.b / 1000; }
     } else if (type === 'left') {
       const k = byId(from);
       if (k) { k.gone = true; k.x = 1e5; }

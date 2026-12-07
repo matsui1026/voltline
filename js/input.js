@@ -46,7 +46,7 @@ export function createInput(ui, handlers) {
       const t = ui.touch || {};
       const left = keys.ArrowLeft || keys.KeyA || t.left, right = keys.ArrowRight || keys.KeyD || t.right;
       const target = (right ? 1 : 0) - (left ? 1 : 0);
-      keySteer += (target - keySteer) * Math.min(1, dt * (target === 0 ? 12 : 7));
+      keySteer += (target - keySteer) * Math.min(1, dt * (target === 0 ? 10 : 4.5));
       let steer = keySteer;
       if (settings.control === 'tilt' && tiltSeen) {
         let d = tiltRaw - tiltNeutral;

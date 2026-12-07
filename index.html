@@ -3,13 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, minimum-scale=1, user-scalable=no, viewport-fit=cover">
-<meta name="theme-color" content="#05070d">
+<meta name="theme-color" content="#000000">
+<meta name="color-scheme" content="dark">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="format-detection" content="telephone=no">
 <title>VOLTLINE</title>
-<link rel="stylesheet" href="css/style.css">
+<link rel="stylesheet" href="css/style.css?v=5">
 <script type="importmap">
 {"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/"}}
 </script>
@@ -19,21 +20,21 @@
 <div id="ui"></div>
 
 <div id="rotate" aria-hidden="true">
-  <svg viewBox="0 0 120 120" width="120" height="120" fill="none" stroke-linejoin="round" stroke-linecap="round">
+  <svg viewBox="0 0 96 96" width="96" height="96" fill="none">
     <g class="rot-phone">
-      <path d="M44 22 H76 L82 28 V92 L76 98 H44 L38 92 V28 Z" stroke="#22e6ff" stroke-width="3"/>
-      <path d="M54 90 H66" stroke="#ff2bd6" stroke-width="3"/>
+      <rect x="30" y="12" width="36" height="72" rx="9" stroke="#ffffff" stroke-width="3"/>
+      <rect x="42" y="17.5" width="12" height="3" rx="1.5" fill="#ffffff"/>
     </g>
-    <path d="M14 70 A48 48 0 0 0 50 108" stroke="#ffc531" stroke-width="3"/>
-    <path d="M40 108 L51 109 L49 98" stroke="#ffc531" stroke-width="3"/>
+    <path d="M12 60a38 38 0 0 0 24 25" stroke="#0a84ff" stroke-width="3" stroke-linecap="round"/>
+    <path d="M28.5 87.5 36.5 85l-2.5-8" stroke="#0a84ff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
   </svg>
-  <div class="rot-en">ROTATE YOUR DEVICE</div>
-  <div class="rot-jp">端末を横向きにしてください</div>
+  <div class="rot-en">Rotate your device</div>
+  <div class="rot-jp">横向きにしてください</div>
 </div>
 
-<noscript><div style="position:fixed;inset:0;display:flex;align-items:center;justify-content:center;color:#22e6ff;font-family:sans-serif">JavaScript is required / JavaScript を有効にしてください</div></noscript>
+<noscript><div style="position:fixed;inset:0;display:flex;align-items:center;justify-content:center;color:#fff;background:#000;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',system-ui,sans-serif">JavaScript is required / JavaScript を有効にしてください</div></noscript>
 
 <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.5/dist/peerjs.min.js"></script>
-<script type="module" src="js/main.js"></script>
+<script type="module" src="js/main.js?v=5"></script>
 </body>
 </html>
