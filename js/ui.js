@@ -13,6 +13,12 @@ const COL_W = { time: 'var(--cw-t)', best: 'var(--cw-t)', points: 'var(--cw-p)',
 const SLOT_COLORS = ['#0a84ff', '#ff9f0a', '#30d158', '#bf5af2'];
 const ISLAND_W = 210; // collapsed island width, keep in sync with CSS
 const TAU = Math.PI * 2;
+const LS_GARAGE = 'voltline.garage';
+const LS_MIRROR = 'voltline.mirror';
+const GARAGE_DEF = { craft: 'arc', color: '#22e6ff' };
+const GARAGE_COLORS = ['#22e6ff', '#ff2bd6', '#ffc531', '#7cff4f', '#ff6a3d', '#a78bfa', '#ffffff', '#ff3b5c'];
+const COLOR_NAMES = ['Cyan', 'Magenta', 'Gold', 'Lime', 'Ember', 'Violet', 'White', 'Red'];
+const STATS = [['speed', 'Speed', '最高速'], ['accel', 'Accel', '加速'], ['handling', 'Handling', '曲がりやすさ'], ['drift', 'Drift', 'ドリフト'], ['weight', 'Weight', '重さ']];
 
 // ---------------------------------------------------------------------------
 // Glyphs (original, drawn on a 24-unit grid)
@@ -42,7 +48,8 @@ const G = {
   shield: ic('<path d="M12 3.2 18.8 6v5.4c0 4.2-2.9 7.6-6.8 9.2-3.9-1.6-6.8-5-6.8-9.2V6Z"/>', 2.1),
   drift: ic('<path d="M4.5 18c2.4-6.4 7.6-9.6 14-8.8"/><path d="M15 5.6l3.8 3.6-3.6 3.9"/>', 2.2),
   brake: ic('<rect x="6.5" y="6.5" width="11" height="11" rx="2.6"/>', 2.2),
-  accel: ic('<path d="M12 19V5.5"/><path d="M6.5 11 12 5.5l5.5 5.5"/>', 2.2)
+  accel: ic('<path d="M12 19V5.5"/><path d="M6.5 11 12 5.5l5.5 5.5"/>', 2.2),
+  mirror: ic('<path d="M12 3.5v17" stroke-dasharray="2.2 2.6"/><path d="M8.6 7.5 3.5 16.5h5.1Z"/><path d="M15.4 7.5l5.1 9h-5.1Z"/>', 1.9)
 };
 
 function itemSvg(name, body) {
@@ -192,6 +199,39 @@ function loadSettings(isTouch) {
   return d;
 }
 
+function loadGarage() {
+  const g = { craft: GARAGE_DEF.craft, color: GARAGE_DEF.color };
+  try {
+    const raw = localStorage.getItem(LS_GARAGE);
+    if (raw) {
+      const s = JSON.parse(raw);
+      if (s && typeof s === 'object') {
+        if (typeof s.craft === 'string' && s.craft) g.craft = s.craft.slice(0, 32);
+        const c = typeof s.color === 'string' ? s.color.toLowerCase() : '';
+        if (GARAGE_COLORS.indexOf(c) >= 0) g.color = c;
+      }
+    }
+  } catch (e) { /* ignore */ }
+  return g;
+}
+
+function loadMirror() {
+  try { return localStorage.getItem(LS_MIRROR) === '1'; } catch (e) { return false; }
+}
+
+function normCraft(c) {
+  const st = c.stats && typeof c.stats === 'object' ? c.stats : {};
+  const stats = {};
+  for (let i = 0; i < STATS.length; i++) stats[STATS[i][0]] = Math.round(clampNum(st[STATS[i][0]], 0, 0, 5));
+  const id = String(c.id);
+  return {
+    id: id,
+    name: c.name !== null && c.name !== undefined && c.name !== '' ? String(c.name) : id,
+    sub: c.sub !== null && c.sub !== undefined ? String(c.sub) : '',
+    stats: stats
+  };
+}
+
 // Markup builders -----------------------------------------------------------
 function segHTML(key, opts, cls) {
   let h = '<div class="seg' + (cls ? ' ' + cls : '') + '" data-key="' + key + '" role="radiogroup" style="--n:' + opts.length + '">' +
@@ -215,6 +255,11 @@ function cellSlider(label, jp, key, min, max, step) {
     '<span class="val" data-for="' + key + '"></span></div></div>';
 }
 function groupH(label, jp) { return '<div class="group-h">' + label + '<span class="jp">' + jp + '</span></div>'; }
+function craftBtnHTML(cls, label, jp) {
+  return '<button type="button" class="craft-btn ' + cls + '"><span class="cb-dot" aria-hidden="true"></span>' +
+    '<span class="cb-lab">' + label + '<span class="jp">' + jp + '</span></span>' +
+    '<span class="cb-name">—</span>' + G.chevR + '</button>';
+}
 
 // ===========================================================================
 // createUI
@@ -300,6 +345,7 @@ export function createUI(root, handlers) {
             '<input class="in-name" type="text" maxlength="12" placeholder="PILOT" autocomplete="off" autocorrect="off" autocapitalize="characters" spellcheck="false" enterkeyhint="done" aria-label="Pilot name"></label>' +
           '<button type="button" class="icon-btn glass b-set" aria-label="Settings" title="Settings">' + G.gear + '</button>' +
         '</div>' +
+        craftBtnHTML('glass b-craft', 'Craft', '機体') +
       '</section>' +
       '<section class="t-panel glass">' +
         segHTML('mode', [['race', 'Race', 'レース'], ['trial', 'Time Trial', 'タイムアタック'], ['gp', 'Grand Prix', 'グランプリ']], 'seg-mode') +
@@ -310,6 +356,7 @@ export function createUI(root, handlers) {
             '<div class="trk-info">' +
               '<div class="trk-name">—</div>' +
               '<div class="trk-sub"></div>' +
+              '<div class="trk-gp">4 races from this course<span class="jp">このコースから4レース</span></div>' +
               '<div class="trk-best">Best<b class="trk-best-v">—</b></div>' +
             '</div>' +
             '<button type="button" class="chev b-next" aria-label="Next course">' + G.chevR + '</button>' +
@@ -319,6 +366,10 @@ export function createUI(root, handlers) {
               '<div class="gp-sub"><span class="gp-count">5 courses</span> · points<span class="jp">全コース連戦</span></div></div>' +
             '<div class="gp-dots"></div>' +
           '</div>' +
+        '</div>' +
+        '<div class="trk-opts">' +
+          '<button type="button" class="chip-tg b-mirror" role="switch" aria-checked="false" aria-label="Mirror">' + G.mirror +
+            '<span>Mirror</span><small>ミラー</small><span class="mini-sw" aria-hidden="true"><i></i></span></button>' +
         '</div>' +
         '<button type="button" class="btn btn-primary btn-lg b-play" data-autofocus>' + G.play + '<span>Play</span></button>' +
         '<div class="btn-row">' +
@@ -355,6 +406,7 @@ export function createUI(root, handlers) {
           '<div class="lb-cinfo"><div class="lb-cname">—</div><div class="lb-csub"></div></div>' +
           '<button type="button" class="chev lb-next" aria-label="Next course">' + G.chevR + '</button>' +
         '</div>' +
+        craftBtnHTML('in-card lb-craft', 'Change craft', '機体を変更') +
       '</section>' +
       '<section class="lb-right">' +
         '<div class="eyebrow">Racers<span class="jp">参加者</span></div>' +
@@ -372,6 +424,7 @@ export function createUI(root, handlers) {
   scr.hud = mk('screen s-hud',
     '<div class="hud-pos glass-hud"><span class="p-num">1</span><span class="p-ord">st</span><span class="p-tot">/6</span></div>' +
     '<div class="hud-delta glass-hud"><span class="d-val">+0.00</span><span class="d-lab">vs Best</span></div>' +
+    '<div class="hud-mirror glass-hud">' + G.mirror + '<span>Mirror</span></div>' +
     '<div class="hud-tr">' +
       '<div class="pause-btn glass-hud" role="button" aria-label="Pause">' + G.pause + '</div>' +
       '<div class="mm-card glass-hud"><canvas class="mm" width="128" height="128"></canvas></div>' +
@@ -480,6 +533,34 @@ export function createUI(root, handlers) {
       '</div>' +
     '</div>');
 
+  // Garage: full-screen layer (left = swipe stage over the 3D showcase), glass panel docked right
+  const gEl = mk('garage',
+    '<div class="g-panel glass" role="dialog" aria-label="Garage">' +
+      '<header class="g-head"><h2>Garage<span class="jp">ガレージ</span></h2>' +
+        '<button type="button" class="link-btn g-done" data-autofocus>Done</button></header>' +
+      '<div class="g-body">' +
+        '<div class="g-hero"><div class="g-hname">—</div><div class="g-hsub"></div></div>' +
+        '<div class="g-crafts" role="radiogroup" aria-label="Craft"></div>' +
+        '<div class="g-stats">' +
+          STATS.map(function (s) {
+            return '<span class="g-sl">' + s[1] + '<small>' + s[2] + '</small></span>' +
+              '<span class="g-bar" role="img" data-stat="' + s[0] + '" aria-label="' + s[1] + '"><i></i><i></i><i></i><i></i><i></i></span>';
+          }).join('') +
+        '</div>' +
+        '<div class="g-colors">' +
+          '<div class="eyebrow">Color<span class="jp">カラー</span></div>' +
+          '<div class="g-swatches" role="radiogroup" aria-label="Color">' +
+            GARAGE_COLORS.map(function (c, i) {
+              return '<button type="button" class="g-sw" role="radio" aria-checked="false" data-color="' + c + '" aria-label="' + COLOR_NAMES[i] +
+                '" title="' + COLOR_NAMES[i] + '" style="--c:' + c + '"></button>';
+            }).join('') +
+          '</div>' +
+        '</div>' +
+      '</div>' +
+      '<div class="g-foot"><button type="button" class="btn btn-primary g-done" data-autofocus>Done</button></div>' +
+    '</div>');
+  gEl.setAttribute('aria-hidden', 'true');
+
   // =========================================================================
   // State
   // =========================================================================
@@ -496,6 +577,10 @@ export function createUI(root, handlers) {
   let controlAuto = null;
   let lastOpts = { canRestart: false, tilt: false };
   let pauseOptKey = null;
+  let crafts = [];
+  const garage = loadGarage();
+  let gOpen = false;
+  let mirror = loadMirror();
 
   // =========================================================================
   // Focus helpers
@@ -531,6 +616,7 @@ export function createUI(root, handlers) {
     const prev = current;
     blurActive();
     if (setOpen) openSettings(false);
+    if (gOpen) openGarage(false, true);
     for (let i = 0; i < SCREENS.length; i++) {
       const n = SCREENS[i];
       scr[n].classList.toggle('active', n === screen);
@@ -654,6 +740,19 @@ export function createUI(root, handlers) {
   press($(scr.title, '.b-host'), function () { saveName(); call('onHost'); });
   press($(scr.title, '.b-join'), function () { saveName(); show('join'); });
   press($(scr.title, '.b-set'), function () { openSettings(true); });
+
+  // Mirror toggle ------------------------------------------------------------
+  const btnMirror = $(scr.title, '.b-mirror');
+  function renderMirror() {
+    btnMirror.classList.toggle('on', mirror);
+    btnMirror.setAttribute('aria-checked', mirror ? 'true' : 'false');
+  }
+  press(btnMirror, function () {
+    mirror = !mirror;
+    try { localStorage.setItem(LS_MIRROR, mirror ? '1' : '0'); } catch (e) { /* ignore */ }
+    renderMirror();
+    call('onMirror', mirror);
+  }, 'ui_move');
 
   // Course outline preview ---------------------------------------------------
   function drawCourse(cv, t) {
@@ -803,6 +902,8 @@ export function createUI(root, handlers) {
       if (p) dot.style.background = cssColor(p.color, SLOT_COLORS[i]);
       const nm = mkSpan('slot-name', row);
       nm.textContent = p ? String(p.name || 'PILOT') : 'Open · AI';
+      const cn = p && p.craft !== null && p.craft !== undefined ? craftName(p.craft) : '';
+      if (cn) mkSpan('slot-craft', row).textContent = cn;
       if (p && p.isYou) mkSpan('tag tag-you', row).textContent = 'You';
       if (p && p.isHost) mkSpan('tag', row).textContent = 'Host';
       lbSlots.appendChild(row);
@@ -810,7 +911,7 @@ export function createUI(root, handlers) {
 
     lbStatus.textContent = data.status ? String(data.status) : '';
     btnStart.disabled = false;
-    if (current === 'lobby' && !isTouch) {
+    if (current === 'lobby' && !isTouch && !gOpen) {
       const a = document.activeElement;
       if (!a || a === document.body || !isShown(a)) focusDefault(scr.lobby);
     }
@@ -1189,6 +1290,214 @@ export function createUI(root, handlers) {
   }
 
   // =========================================================================
+  // Garage (craft + colour)
+  // =========================================================================
+  const gCrafts = $(gEl, '.g-crafts');
+  const gBody = $(gEl, '.g-body');
+  const gHName = $(gEl, '.g-hname');
+  const gHSub = $(gEl, '.g-hsub');
+  const gBars = gEl.querySelectorAll('.g-bar');
+  const gSws = gEl.querySelectorAll('.g-sw');
+  const craftBtns = [$(scr.title, '.b-craft'), $(scr.lobby, '.lb-craft')];
+  let gOpener = null;
+  let gRaf = 0;
+
+  function findCraft(id) {
+    for (let i = 0; i < crafts.length; i++) if (crafts[i].id === id) return crafts[i];
+    return null;
+  }
+  function craftName(id) {
+    const c = findCraft(String(id));
+    return c ? c.name : '';
+  }
+  function saveGarage() {
+    try { localStorage.setItem(LS_GARAGE, JSON.stringify({ craft: garage.craft, color: garage.color })); } catch (e) { /* ignore */ }
+  }
+  function renderCraftEntry() {
+    const nm = craftName(garage.craft) || '—';
+    for (let i = 0; i < craftBtns.length; i++) {
+      const b = craftBtns[i];
+      $(b, '.cb-dot').style.background = garage.color;
+      const n = $(b, '.cb-name');
+      if (n.textContent !== nm) n.textContent = nm;
+    }
+  }
+  function buildCraftTiles() {
+    gCrafts.textContent = '';
+    for (let i = 0; i < crafts.length; i++) {
+      const c = crafts[i];
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'g-tile';
+      b.setAttribute('role', 'radio');
+      b.setAttribute('aria-checked', 'false');
+      b.setAttribute('data-id', c.id);
+      mkSpan('g-tn', b).textContent = c.name;
+      mkSpan('g-ts', b).textContent = c.sub;
+      gCrafts.appendChild(b);
+    }
+  }
+  function renderStats(c) {
+    for (let i = 0; i < gBars.length; i++) {
+      const bar = gBars[i];
+      const n = c ? (c.stats[bar.getAttribute('data-stat')] || 0) : 0;
+      const segs = bar.children;
+      for (let j = 0; j < segs.length; j++) segs[j].classList.toggle('on', j < n);
+      bar.setAttribute('aria-label', STATS[i][1] + ' ' + n + ' / 5');
+    }
+  }
+  function renderGarage(withStats) {
+    const c = findCraft(garage.craft);
+    gEl.style.setProperty('--gc', garage.color);
+    const ts = gCrafts.children;
+    for (let i = 0; i < ts.length; i++) {
+      const on = ts[i].getAttribute('data-id') === garage.craft;
+      ts[i].classList.toggle('on', on);
+      ts[i].setAttribute('aria-checked', on ? 'true' : 'false');
+    }
+    gHName.textContent = c ? c.name : '—';
+    gHSub.textContent = c ? c.sub : '';
+    for (let i = 0; i < gSws.length; i++) {
+      const on = gSws[i].getAttribute('data-color') === garage.color;
+      gSws[i].classList.toggle('on', on);
+      gSws[i].setAttribute('aria-checked', on ? 'true' : 'false');
+    }
+    if (withStats !== false) renderStats(c);
+  }
+  function emitCraft() { call('onCraft', garage.craft, garage.color); }
+
+  function setCrafts(list) {
+    crafts = [];
+    if (Array.isArray(list)) {
+      for (let i = 0; i < list.length; i++) {
+        const c = list[i];
+        if (c && c.id !== null && c.id !== undefined && c.id !== '' && !findCraft(String(c.id))) crafts.push(normCraft(c));
+      }
+    }
+    let fixed = false;
+    if (crafts.length && !findCraft(garage.craft)) {
+      garage.craft = findCraft(GARAGE_DEF.craft) ? GARAGE_DEF.craft : crafts[0].id;
+      saveGarage();
+      fixed = true;
+    }
+    buildCraftTiles();
+    renderGarage();
+    renderCraftEntry();
+    if (fixed && gOpen) emitCraft();
+  }
+
+  function pickCraft(id) {
+    if (!id || id === garage.craft || !findCraft(id)) return;
+    garage.craft = id;
+    saveGarage();
+    renderGarage();
+    renderCraftEntry();
+    emitCraft();
+  }
+  function pickColor(c) {
+    if (GARAGE_COLORS.indexOf(c) < 0 || c === garage.color) return;
+    garage.color = c;
+    saveGarage();
+    renderGarage(false);
+    renderCraftEntry();
+    emitCraft();
+  }
+  function stepCraft(d, refocus) {
+    const n = crafts.length;
+    if (n < 2) return;
+    let idx = -1;
+    for (let i = 0; i < n; i++) if (crafts[i].id === garage.craft) idx = i;
+    snd('ui_move');
+    pickCraft(crafts[wrapIdx(idx + d, n)].id);
+    if (refocus) {
+      const t = $(gCrafts, '.g-tile.on');
+      if (t) focusEl(t);
+    }
+  }
+  function stepColor(d) {
+    const i = GARAGE_COLORS.indexOf(garage.color);
+    snd('ui_move');
+    pickColor(GARAGE_COLORS[wrapIdx(i + d, GARAGE_COLORS.length)]);
+    const s = $(gEl, '.g-sw.on');
+    if (s) focusEl(s);
+  }
+
+  function openGarage(on, quiet) {
+    on = !!on;
+    if (on === gOpen) return;
+    gOpen = on;
+    if (gRaf) { cancelAnimationFrame(gRaf); gRaf = 0; }
+    gEl.classList.toggle('on', on);
+    gEl.setAttribute('aria-hidden', on ? 'false' : 'true');
+    root.classList.toggle('g-open', on);
+    if (on) {
+      if (setOpen) openSettings(false);
+      const a = document.activeElement;
+      gOpener = a && a !== document.body && root.contains(a) ? a : null;
+      blurActive();
+      // stat bars fill from empty once the panel is on its way in
+      gEl.classList.add('g-reset');
+      renderGarage(false);
+      renderStats(null);
+      gRaf = requestAnimationFrame(function () {
+        gRaf = requestAnimationFrame(function () {
+          gRaf = 0;
+          gEl.classList.remove('g-reset');
+          renderStats(findCraft(garage.craft));
+        });
+      });
+      gBody.scrollTop = 0;
+      call('onGarage', true);
+      emitCraft();
+      focusDefault(gEl);
+    } else {
+      gEl.classList.remove('g-reset');
+      renderStats(findCraft(garage.craft));
+      blurActive();
+      call('onGarage', false);
+      if (!quiet && !isTouch) {
+        if (gOpener && isShown(gOpener)) focusEl(gOpener);
+        else if (current && current !== 'hud') focusDefault(scr[current]);
+      }
+      gOpener = null;
+    }
+  }
+
+  gCrafts.addEventListener('click', function (e) {
+    const t = e.target;
+    const b = t && t.closest ? t.closest('.g-tile') : null;
+    if (!b || !gCrafts.contains(b)) return;
+    snd('ui_move');
+    pickCraft(b.getAttribute('data-id'));
+  });
+  for (let i = 0; i < gSws.length; i++) {
+    const sw = gSws[i];
+    press(sw, function () { pickColor(sw.getAttribute('data-color')); }, 'ui_move');
+  }
+  const gDones = gEl.querySelectorAll('.g-done');
+  for (let i = 0; i < gDones.length; i++) press(gDones[i], function () { openGarage(false); }, 'ui_back');
+  for (let i = 0; i < craftBtns.length; i++) press(craftBtns[i], function () { openGarage(true); });
+
+  // swipe across the showcase (the open area left of the panel) to change craft
+  let gSwipe = null;
+  gEl.addEventListener('pointerdown', function (e) {
+    if (e.target !== gEl || !gOpen) return;
+    e.preventDefault();
+    gSwipe = { id: e.pointerId, x: e.clientX, y: e.clientY };
+    try { gEl.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+  });
+  function gSwipeEnd(e) {
+    if (!gSwipe || gSwipe.id !== e.pointerId) return;
+    const dx = e.clientX - gSwipe.x;
+    const dy = e.clientY - gSwipe.y;
+    gSwipe = null;
+    try { if (gEl.hasPointerCapture(e.pointerId)) gEl.releasePointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+    if (e.type === 'pointerup' && gOpen && Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy) * 1.2) stepCraft(dx < 0 ? 1 : -1, false);
+  }
+  gEl.addEventListener('pointerup', gSwipeEnd);
+  gEl.addEventListener('pointercancel', gSwipeEnd);
+
+  // =========================================================================
   // Pause
   // =========================================================================
   const pauseGrid = $(pauseEl, '.pause-grid');
@@ -1261,7 +1570,7 @@ export function createUI(root, handlers) {
     mode: '', speed: -1, lap: -1, laps: -1, pos: -1, total: -1, time: -1,
     fin: false, frozen: 0, delta: undefined,
     item: '', rolling: false, ready: false, cap: '', cnt: -1,
-    charge: -1, tier: -1, boosting: false, wrongWay: false, slip: false, shield: false
+    charge: -1, tier: -1, boosting: false, wrongWay: false, slip: false, shield: false, mirror: false
   };
 
   function setHud(h) {
@@ -1361,6 +1670,8 @@ export function createUI(root, handlers) {
     if (v !== hc.slip) { hc.slip = v; slipEl.classList.toggle('on', v); }
     v = !!h.shield;
     if (v !== hc.shield) { hc.shield = v; shieldEl.classList.toggle('on', v); }
+    v = !!h.mirror;
+    if (v !== hc.mirror) { hc.mirror = v; hudEl.classList.toggle('mirror', v); }
 
     // desktop key hint: fades after ~6 s of (unpaused) racing
     if (!isTouch && !hintDone) {
@@ -1740,6 +2051,7 @@ export function createUI(root, handlers) {
   // =========================================================================
   function menuScope() {
     if (setOpen) return setEl;
+    if (gOpen) return gEl;
     if (paused) return pauseEl;
     if (!current || current === 'hud' || current === 'loading') return null;
     return scr[current];
@@ -1781,6 +2093,13 @@ export function createUI(root, handlers) {
         openSettings(false);
         return;
       }
+      if (gOpen) {
+        e.preventDefault();
+        e.stopPropagation();
+        snd('ui_back');
+        openGarage(false);
+        return;
+      }
       if (current === 'join' && !paused) {
         e.preventDefault();
         e.stopPropagation();
@@ -1809,9 +2128,14 @@ export function createUI(root, handlers) {
       const a = document.activeElement;
       const seg = a && a.closest ? a.closest('.seg') : null;
       if (seg && scope.contains(seg)) { segStep(seg, d); return; }
+      if (gOpen && !setOpen) {
+        if (a && a.classList && a.classList.contains('g-sw')) stepColor(d);
+        else stepCraft(d, !isTouch);
+        return;
+      }
       if (!setOpen && !paused) {
-        const inRow = a && a.closest ? a.closest('.btn-row, .name-row') : null;
-        if (current === 'title' && mode !== 'gp' && !inRow) {
+        const inRow = a && a.closest ? a.closest('.btn-row, .name-row, .trk-opts, .craft-btn') : null;
+        if (current === 'title' && !inRow) {
           if (tracks.length > 1) { snd('ui_move'); stepTrack(d); }
           return;
         }
@@ -1835,6 +2159,9 @@ export function createUI(root, handlers) {
   applyPauseOpts();
   renderTrackViews();
   renderGp();
+  renderMirror();
+  renderGarage();
+  renderCraftEntry();
   show('loading');
 
   return {
@@ -1856,6 +2183,11 @@ export function createUI(root, handlers) {
     setPaused: setPaused,
     showResults: showResults,
     setControlMode: setControlMode,
+    setCrafts: setCrafts,
+    getCraft: function () { return garage.craft; },
+    getColor: function () { return garage.color; },
+    getMirror: function () { return mirror; },
+    openGarage: function (on) { openGarage(on === undefined ? true : !!on); },
     touch: touch,
     isTouch: isTouch
   };

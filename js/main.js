@@ -1,14 +1,17 @@
 // VOLTLINE — game flow: modes (race / time trial / grand prix / online), records, ghost, results.
-import { TRACKS, buildTrack } from './track.js?v=7';
-import { createRace, C, COLORS, AI_NAMES } from './sim.js?v=7';
-import { createRenderer } from './render.js?v=7';
-import { createInput } from './input.js?v=7';
-import { createUI } from './ui.js?v=7';
-import { audio } from './audio.js?v=7';
-import { createNet } from './net.js?v=7';
+import { TRACKS, buildTrack } from './track.js?v=8';
+import { createRace, C, COLORS, AI_NAMES, CRAFTS } from './sim.js?v=8';
+import { createRenderer } from './render.js?v=8';
+import { createInput } from './input.js?v=8';
+import { createUI } from './ui.js?v=8';
+import { audio } from './audio.js?v=8';
+import { createNet } from './net.js?v=8';
 
 const GRID = 6;
 const GP_POINTS = [10, 8, 6, 4, 2, 1];
+const GP_ROUNDS = 4;          // a cup = 4 consecutive courses starting from the selected one
+const PAINTS = ['#22e6ff', '#ff2bd6', '#ffc531', '#7cff4f', '#ff6a3d', '#a78bfa', '#ffffff', '#ff3b5c'];
+let mirror = false;
 const canvas = document.getElementById('game');
 const root = document.getElementById('ui');
 
@@ -31,6 +34,9 @@ const store = {
 };
 let records = store.get('voltline.records', {});
 function rec(name) { return records[name] || (records[name] = { lap: null, race: {} }); }
+// records + ghosts are kept separately for mirror runs
+const recName = (def, m) => def.name + (m ? ' · MIRROR' : '');
+const curRec = () => rec(recName(track.def, track.mirror));
 function saveRecords() { store.set('voltline.records', records); }
 const ghostKey = (name, laps) => 'voltline.ghost.' + name + '.' + laps;
 
@@ -40,20 +46,20 @@ const ui = createUI(root, {
   async onHost() {
     prepControls();
     ui.show('loading');
-    try { await net.host(ui.getName()); online = true; showLobby(); }
+    try { await net.host(ui.getName(), myProfile()); online = true; showLobby(); }
     catch (e) { ui.show('title'); ui.toast(e && e.message || 'Could not create room', 'bad'); }
   },
   async onJoin(code) {
     prepControls();
     ui.show('loading');
-    try { await net.join(code, ui.getName()); online = true; showLobby(); }
+    try { await net.join(code, ui.getName(), myProfile()); online = true; showLobby(); }
     catch (e) { ui.show('join'); ui.toast(e && e.message || 'Could not join', 'bad'); }
   },
   onStart() {
     if (!net.isHost) return;
-    const r = net.players.map(p => ({ id: p.id, name: p.name, color: COLORS[p.slot % COLORS.length], ai: false }));
-    for (let i = 0; r.length < GRID; i++) r.push({ id: 'a' + i, name: AI_NAMES[i], color: COLORS[r.length % COLORS.length], ai: true });
-    const msg = { t: trackIndex, r, laps: settings.laps, diff: settings.difficulty };
+    const r = net.players.map(p => ({ id: p.id, name: p.name, color: p.color || COLORS[p.slot % COLORS.length], craft: p.craft || 'arc', ai: false }));
+    fillAI(r);
+    const msg = { t: trackIndex, m: mirror, r, laps: settings.laps, diff: settings.difficulty };
     net.setLocked(true);
     net.sendEvent('start', msg);
     startOnline(msg);
@@ -70,7 +76,37 @@ const ui = createUI(root, {
   onTrack(i) { if (online && !net.isHost) return; setTrack(i); if (online) { broadcastInfo(); showLobby(); } },
   onRecalibrate() { input.calibrate(); ui.toast('Tilt calibrated', 'info'); },
   onUiSound(n) { audio.unlock(); audio.sfx(n); },
+  onGarage(open) {
+    garageOpen = !!open;
+    if (R && R.showcase) R.showcase(open ? ui.getCraft() : null, ui.getColor());
+    if (!open && online) net.setProfile(myProfile());
+  },
+  onCraft(id, color) {
+    if (R && R.showcase && garageOpen) R.showcase(id, color);
+    if (online) net.setProfile({ craft: id, color });
+  },
+  onMirror(on) {
+    if (online && !net.isHost) return;
+    mirror = !!on;
+    setTrack(trackIndex);
+    infoCache = null; refreshTracks();
+    if (online) { broadcastInfo(); showLobby(); }
+  },
 });
+let garageOpen = false;
+function myProfile() {
+  return { craft: ui.getCraft ? ui.getCraft() : 'arc', color: ui.getColor ? ui.getColor() : COLORS[0] };
+}
+// AI rivals get random craft and the paints nobody else is using.
+function fillAI(r) {
+  const used = new Set(r.map(e => e.color));
+  const free = PAINTS.filter(c => !used.has(c));
+  for (let i = 0; r.length < GRID; i++) {
+    r.push({ id: 'a' + i, name: AI_NAMES[i], color: free.length ? free.splice(Math.floor(Math.random() * free.length), 1)[0] : COLORS[r.length % COLORS.length],
+      craft: CRAFTS[Math.floor(Math.random() * CRAFTS.length)].id, ai: true });
+  }
+  return r;
+}
 
 const input = createInput(ui, { onPause: () => { if (mode === 'race') togglePause(); } });
 
@@ -80,7 +116,13 @@ const net = createNet({
   onEvent(from, type, data) {
     if (type === 'start') { if (!net.isHost) startOnline(data); }
     else if (type === 'lobby') { endRace(); showLobby(); }
-    else if (type === 'info') { if (!net.isHost && data) { lobbyLaps = data.laps || 3; if (data.t !== trackIndex) setTrack(data.t); if (mode === 'menu') showLobby(); } }
+    else if (type === 'info') {
+      if (!net.isHost && data) {
+        lobbyLaps = data.laps || 3;
+        if (data.t !== trackIndex || !!data.m !== mirror) { mirror = !!data.m; setTrack(data.t); }
+        if (mode === 'menu') showLobby();
+      }
+    }
     else if (race) {
       race.applyEvent(from, type, data);
       if (type === 'left') { const k = race.karts.find(q => q.id === from); if (k) ui.toast(k.name + ' left', 'info'); }
@@ -91,7 +133,7 @@ const net = createNet({
 });
 let lobbyLaps = 3;
 
-function broadcastInfo() { if (online && net.isHost) net.sendEvent('info', { t: trackIndex, laps: settings.laps }); }
+function broadcastInfo() { if (online && net.isHost) net.sendEvent('info', { t: trackIndex, m: mirror, laps: settings.laps }); }
 
 function buzz(p) {
   if (!settings || !settings.haptics || !navigator.vibrate || !ui.isTouch) return;
@@ -166,23 +208,23 @@ function applySettings(s) {
 
 function trackInfos() {
   return TRACKS.map(def => {
-    const t = def === TRACKS[trackIndex] && track ? track : buildTrack(def);
+    const t = def === TRACKS[trackIndex] && track && track.mirror === mirror ? track : buildTrack(def, mirror);
     const points = [];
     for (let j = 0; j < t.n; j += 4) points.push({ x: t.px[j], z: t.pz[j] });
-    const r = records[def.name];
+    const r = records[recName(def, mirror)];
     return { name: def.name, sub: def.sub || '', colA: def.colA, colB: def.colB, points, bestMs: r && r.race[settings.laps] || null, bestLapMs: r && r.lap || null };
   });
 }
 let infoCache = null;
 function refreshTracks() {
   if (!infoCache) infoCache = trackInfos();
-  else infoCache.forEach((t, i) => { const r = records[TRACKS[i].name]; t.bestMs = r && r.race[settings.laps] || null; t.bestLapMs = r && r.lap || null; });
+  else infoCache.forEach((t, i) => { const r = records[recName(TRACKS[i], mirror)]; t.bestMs = r && r.race[settings.laps] || null; t.bestLapMs = r && r.lap || null; });
   ui.setTracks(infoCache, trackIndex);
 }
 
 function setTrack(i) {
   trackIndex = ((i % TRACKS.length) + TRACKS.length) % TRACKS.length;
-  track = buildTrack(TRACKS[trackIndex]);
+  track = buildTrack(TRACKS[trackIndex], mirror);
   if (R) R.loadTrack(track);
   const pts = [];
   for (let j = 0; j < track.n; j += 3) pts.push({ x: track.px[j], z: track.pz[j] });
@@ -230,21 +272,23 @@ function togglePause() { if (mode === 'race' && !resultsShown) setPaused(!paused
 
 // ---------- starting races ----------
 function soloRoster(withAI) {
-  const r = [{ id: 'p0', name: ui.getName(), color: COLORS[0], ai: false }];
-  if (withAI) for (let i = 0; r.length < GRID; i++) r.push({ id: 'a' + i, name: AI_NAMES[i], color: COLORS[r.length % COLORS.length], ai: true });
+  const p = myProfile();
+  const r = [{ id: 'p0', name: ui.getName(), color: p.color, craft: p.craft, ai: false }];
+  if (withAI) fillAI(r);
   return r;
 }
 
 function startSolo(kind) {
   play = { kind, laps: settings.laps, t: trackIndex };
-  launch({ t: trackIndex, r: soloRoster(kind !== 'trial'), laps: settings.laps, diff: settings.difficulty });
+  launch({ t: trackIndex, m: mirror, r: soloRoster(kind !== 'trial'), laps: settings.laps, diff: settings.difficulty });
 }
 
-function startGP() {
-  gp = { round: 0, roster: soloRoster(true), totals: {} };
+const gpTrack = round => (gp.start + round) % TRACKS.length;
+function startGP(start) {
+  gp = { round: 0, start: start != null ? start : trackIndex, roster: soloRoster(true), totals: {} };
   gp.roster.forEach(e => { gp.totals[e.id] = 0; });
   play = { kind: 'gp', laps: settings.laps };
-  launch({ t: 0, r: gp.roster, laps: settings.laps, diff: settings.difficulty });
+  launch({ t: gpTrack(0), m: mirror, r: gp.roster, laps: settings.laps, diff: settings.difficulty });
 }
 
 function startOnline(msg) {
@@ -254,16 +298,17 @@ function startOnline(msg) {
 
 function restart() {
   if (!play) return;
-  if (play.kind === 'gp') launch({ t: trackIndex, r: gp.roster, laps: play.laps, diff: settings.difficulty });
+  if (play.kind === 'gp') launch({ t: trackIndex, m: mirror, r: gp.roster, laps: play.laps, diff: settings.difficulty });
   else startSolo(play.kind);
 }
 
 function launch(msg) {
   endRace();
-  if (msg.t !== trackIndex || !track) setTrack(msg.t);
+  if (garageOpen && R.showcase) { R.showcase(null); garageOpen = false; }
+  if (msg.t !== trackIndex || !track || !!msg.m !== track.mirror) { mirror = !!msg.m; setTrack(msg.t); }
   const myId = online ? net.myId : 'p0';
   const trial = play.kind === 'trial';
-  const roster = msg.r.map(e => ({ id: e.id, name: e.name, color: e.color, kind: e.id === myId ? 'local' : e.ai ? 'ai' : 'remote' }));
+  const roster = msg.r.map(e => ({ id: e.id, name: e.name, color: e.color, craft: e.craft, kind: e.id === myId ? 'local' : e.ai ? 'ai' : 'remote' }));
   race = createRace(track, roster, !online || net.isHost, {
     sfx(name, k) {
       if (silent) return;
@@ -281,7 +326,7 @@ function launch(msg) {
   if (trial) {
     ghostRec = [];
     if (settings.ghost) {
-      const g = store.get(ghostKey(track.def.name, race.laps), null);
+      const g = store.get(ghostKey(recName(track.def, track.mirror), race.laps), null);
       if (g && Array.isArray(g.f) && g.f.length > 8) { ghostRun = g; R.setGhost(true); }
     }
   }
@@ -292,8 +337,9 @@ function launch(msg) {
   ui.setControlMode(settings.control, settings.autoAccel);
   audio.setMusic(null);
   input.calibrate();
-  const label = play.kind === 'gp' ? 'Round ' + (gp.round + 1) + '/' + TRACKS.length + ' · ' + track.def.name
-    : play.kind === 'trial' ? 'Time Trial · ' + track.def.name : track.def.name;
+  const tn = track.def.name + (track.mirror ? ' · Mirror' : '');
+  const label = play.kind === 'gp' ? 'Round ' + (gp.round + 1) + '/' + GP_ROUNDS + ' · ' + tn
+    : play.kind === 'trial' ? 'Time Trial · ' + tn : tn;
   later(() => ui.toast(label, 'info'), 300);
 }
 
@@ -313,13 +359,13 @@ function onRaceEvent(type, k, d) {
   if (type === 'storm') { ui.flash('#ffd60a'); R.shake(0.5); if (k && k !== me) ui.toast('Storm — ' + k.name, 'bad'); return; }
   if (k !== me) return;
   if (type === 'lap') {
-    const prevBest = rec(track.def.name).lap;
+    const prevBest = curRec().lap;
     ui.lapSplit(d.lap, Math.round(d.lt * 1000), d.isBest && (prevBest == null || d.lt * 1000 < prevBest));
     buzz(20);
     if (d.lap === race.laps - 1) { later(() => ui.banner('Final Lap'), 1600); audio.sfx('final_lap'); audio.setMusic('final'); }
     else audio.sfx('lap');
   } else if (type === 'finish') {
-    const rr = rec(track.def.name);
+    const rr = curRec();
     ui.lapSplit(d.lap, Math.round(d.lt * 1000), d.isBest && (rr.lap == null || d.lt * 1000 < rr.lap));
     const prevRace = rr.race[race.laps];
     const won = play.kind === 'trial' ? (prevRace == null || me.finishTime * 1000 < prevRace) : me.pos === 1;
@@ -341,7 +387,7 @@ function onRaceEvent(type, k, d) {
 function finishFlow() {
   if (!race) return;
   const me = race.local;
-  const name = track.def.name, laps = race.laps;
+  const name = recName(track.def, track.mirror), laps = race.laps;
   const timeMs = Math.round(me.finishTime * 1000), lapMs = Math.round(me.bestLap * 1000);
   const r = rec(name);
   const newRace = r.race[laps] == null || timeMs < r.race[laps];
@@ -379,15 +425,16 @@ function showResults() {
   }));
   const kind = play.kind;
   let o;
+  const tn = track.def.name + (track.mirror ? ' · Mirror' : '');
   if (kind === 'trial') {
-    o = { title: 'Time Trial', subtitle: track.def.name + ' · ' + race.laps + ' laps', columns: ['time', 'best'], primaryLabel: 'Retry', secondaryLabel: 'Menu' };
+    o = { title: 'Time Trial', subtitle: tn + ' · ' + race.laps + ' laps', columns: ['time', 'best'], primaryLabel: 'Retry', secondaryLabel: 'Menu' };
   } else if (kind === 'gp') {
-    const last = gp.round >= TRACKS.length - 1;
-    o = { title: 'Grand Prix', subtitle: 'Round ' + (gp.round + 1) + ' of ' + TRACKS.length + ' · ' + track.def.name, columns: ['time', 'points', 'total'], primaryLabel: last ? 'Final Standings' : 'Next Race', secondaryLabel: 'Quit' };
+    const last = gp.round >= GP_ROUNDS - 1;
+    o = { title: 'Grand Prix', subtitle: 'Round ' + (gp.round + 1) + ' of ' + GP_ROUNDS + ' · ' + tn, columns: ['time', 'points', 'total'], primaryLabel: last ? 'Final Standings' : 'Next Race', secondaryLabel: 'Quit' };
   } else if (kind === 'online') {
-    o = { title: 'Results', subtitle: track.def.name + ' · Online', columns: ['time', 'best'], primaryLabel: net.isHost ? 'Back to Lobby' : null, secondaryLabel: 'Leave' };
+    o = { title: 'Results', subtitle: tn + ' · Online', columns: ['time', 'best'], primaryLabel: net.isHost ? 'Back to Lobby' : null, secondaryLabel: 'Leave' };
   } else {
-    o = { title: 'Results', subtitle: track.def.name + ' · ' + race.laps + ' laps', columns: ['time', 'best'], primaryLabel: 'Race Again', secondaryLabel: 'Menu' };
+    o = { title: 'Results', subtitle: tn + ' · ' + race.laps + ' laps', columns: ['time', 'best'], primaryLabel: 'Race Again', secondaryLabel: 'Menu' };
   }
   o.rows = rows;
   o.badge = play.newRecord ? 'New Record' : null;
@@ -417,10 +464,10 @@ function resultsAction(primary) {
   }
   if (!primary) { gp = null; toMenu(); return; }
   if (kind === 'gp') {
-    if (play.standings) { startGP(); return; }
-    if (gp.round >= TRACKS.length - 1) { showStandings(); return; }
+    if (play.standings) { startGP(gp.start); return; }
+    if (gp.round >= GP_ROUNDS - 1) { showStandings(); return; }
     gp.round++;
-    launch({ t: gp.round, r: gp.roster, laps: play.laps, diff: settings.difficulty });
+    launch({ t: gpTrack(gp.round), m: mirror, r: gp.roster, laps: play.laps, diff: settings.difficulty });
     return;
   }
   restart();
@@ -493,6 +540,7 @@ function frameRace(dt, forced) {
     if (ghostPtr < n - 1) delta = Math.round((race.time - ghostPtr / 10) * 1000);
   }
   hud.mode = play.kind === 'trial' ? 'trial' : play.kind === 'gp' ? 'gp' : 'race';
+  hud.mirror = track.mirror;
   hud.speed = Math.round(Math.abs(me.speed) * C.KMH);
   hud.lap = Math.min(race.laps, me.lap + 1); hud.laps = race.laps;
   hud.pos = me.pos; hud.total = total;
@@ -548,6 +596,8 @@ async function boot() {
   ui.show('loading');
   applySettings(ui.getSettings());
   R = await createRenderer(canvas, settings.quality);
+  if (ui.setCrafts) ui.setCrafts(CRAFTS.map(c => ({ id: c.id, name: c.name, sub: c.sub, stats: c.stats })));
+  mirror = ui.getMirror ? !!ui.getMirror() : false;
   setTrack(0);
   refreshTracks();
   ui.show('title');

@@ -1,7 +1,7 @@
 // Track definitions + geometry sampling. World is flat: x/z plane, y up.
 // Heading h: forward = (sin h, cos h). Positive lateral offset = left of travel direction.
 
-// theme: scenery set used by the renderer ('city' | 'desert' | 'ice' | 'void').
+// theme: scenery set used by the renderer ('city' | 'desert' | 'ice' | 'void' | 'coast' | 'grove' | 'storm').
 // ground/grid: ground fill + grid line colours. bloom: [strength, threshold].
 export const TRACKS = [
   {
@@ -37,6 +37,28 @@ export const TRACKS = [
     pts: [[0, 0], [150, 0], [230, 40], [240, 130], [170, 170], [90, 130], [30, 170], [40, 260],
       [-50, 300], [-140, 250], [-120, 150], [-200, 90], [-210, -10], [-120, -50]],
   },
+  {
+    name: 'SOLAR COAST', sub: '夕陽の海岸線 / 超高速', theme: 'coast', laps: 3, scale: 1.5, half: 13, wall: 18,
+    colA: '#ffd60a', colB: '#ff6a3d', fog: 0x3a1a2a, skyTop: 0x1a1446, skyHorizon: 0xff8a4a,
+    ground: '#14121c', grid: '#ffb547', bloom: [0.34, 0.6], fogNear: 140, fogFar: 1300,
+    pts: [[0, 0], [170, 0], [300, -20], [390, -90], [400, -190], [330, -250], [220, -240], [130, -290],
+      [20, -320], [-100, -290], [-170, -210], [-150, -110], [-80, -50]],
+  },
+  {
+    name: 'BIOLUME GROVE', sub: '発光の森 / テクニカル', theme: 'grove', laps: 3, scale: 1.3, half: 12, wall: 17,
+    colA: '#3dffc8', colB: '#b26bff', fog: 0x03140f, skyTop: 0x010806, skyHorizon: 0x0c3a2c,
+    ground: '#04120d', grid: '#3dffc8', fogNear: 90, fogFar: 900,
+    pts: [[0, 0], [100, 0], [160, -50], [150, -130], [80, -160], [60, -240], [120, -300], [210, -290],
+      [260, -220], [340, -230], [370, -310], [320, -390], [200, -420], [60, -400], [-40, -340], [-60, -250],
+      [-120, -190], [-130, -90], [-70, -30]],
+  },
+  {
+    name: 'TEMPEST GRID', sub: '雷雨の工業地帯 / 複合', theme: 'storm', laps: 3, scale: 1.45, half: 12, wall: 17,
+    colA: '#64d2ff', colB: '#f5f5f7', fog: 0x0d1118, skyTop: 0x05070b, skyHorizon: 0x26303e,
+    ground: '#0a0d12', grid: '#64d2ff', fogNear: 110, fogFar: 1100,
+    pts: [[0, 0], [210, 0], [290, -50], [280, -130], [330, -190], [400, -200], [420, -280], [340, -340],
+      [200, -330], [90, -290], [-10, -330], [-110, -300], [-160, -210], [-140, -130], [-170, -60], [-110, -5]],
+  },
 ];
 
 function cr(a, b, c, d, t) {
@@ -50,8 +72,10 @@ export function wrapAngle(a) {
   return a;
 }
 
-export function buildTrack(def) {
-  const P = def.pts.map(p => [p[0] * def.scale, p[1] * def.scale]);
+// mirror: flip the layout left↔right (every left turn becomes a right turn).
+export function buildTrack(def, mirror) {
+  const sx = mirror ? -def.scale : def.scale;
+  const P = def.pts.map(p => [p[0] * sx, p[1] * def.scale]);
   const m = P.length;
   const dense = [];
   for (let i = 0; i < m; i++) {
@@ -97,7 +121,7 @@ export function buildTrack(def) {
     curv[i] = wrapAngle(heading[b] - heading[a]) / (4 * step);
   }
 
-  const track = { def, n, step, len, px, pz, tx, tz, nx, nz, heading, curv, half: def.half, wall: def.wall };
+  const track = { def, mirror: !!mirror, n, step, len, px, pz, tx, tz, nx, nz, heading, curv, half: def.half, wall: def.wall };
 
   // Nearest centreline sample. hint<0 => full search. Result written to out {i, lat, s}.
   track.locate = (x, z, hint, out) => {

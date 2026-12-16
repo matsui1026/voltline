@@ -1,5 +1,5 @@
 // Race simulation: craft physics, drift boosts, items, AI, and network state hooks.
-import { wrapAngle } from './track.js?v=7';
+import { wrapAngle } from './track.js?v=8';
 
 export const C = {
   MAX: 43, ACC: 24, BRAKE: 55, TURN: 1.5, KMH: 6,
@@ -7,6 +7,17 @@ export const C = {
   RADIUS: 1.5,
 };
 export const COLORS = ['#22e6ff', '#ff2bd6', '#ffc531', '#7cff4f', '#ff6a3d', '#a78bfa'];
+// Selectable craft. stats are the 1–5 bars shown in the garage; the multipliers are what the physics uses.
+// Differences are deliberately small (±5% top speed) so every craft can win; they change how a race feels.
+export const CRAFTS = [
+  { id: 'arc', name: 'ARC', sub: 'バランス型', stats: { speed: 3, accel: 3, handling: 3, drift: 3, weight: 3 }, top: 1, acc: 1, turn: 1, charge: 1, mass: 1 },
+  { id: 'lance', name: 'LANCE', sub: '最高速型', stats: { speed: 5, accel: 2, handling: 2, drift: 3, weight: 4 }, top: 1.045, acc: 0.84, turn: 0.93, charge: 1, mass: 1.2 },
+  { id: 'wisp', name: 'WISP', sub: '加速・軽量型', stats: { speed: 2, accel: 5, handling: 4, drift: 3, weight: 1 }, top: 0.965, acc: 1.22, turn: 1.06, charge: 1, mass: 0.75 },
+  { id: 'razor', name: 'RAZOR', sub: 'ドリフト型', stats: { speed: 3, accel: 3, handling: 3, drift: 5, weight: 2 }, top: 0.985, acc: 1, turn: 1, charge: 1.22, mass: 0.9 },
+  { id: 'bastion', name: 'BASTION', sub: '重量級', stats: { speed: 4, accel: 2, handling: 2, drift: 2, weight: 5 }, top: 1.025, acc: 0.86, turn: 0.94, charge: 0.92, mass: 1.45 },
+  { id: 'halo', name: 'HALO', sub: 'ハンドリング型', stats: { speed: 2, accel: 4, handling: 5, drift: 3, weight: 2 }, top: 0.97, acc: 1.1, turn: 1.12, charge: 1, mass: 0.9 },
+];
+export const craftById = id => CRAFTS.find(c => c.id === id) || CRAFTS[0];
 export const AI_NAMES = ['VEGA', 'NOVA', 'ORION', 'LYRA', 'ATLAS', 'ECHO'];
 export const ITEM_LABEL = { surge: 'SURGE', bolt: 'BOLT', trap: 'TRAP', aegis: 'AEGIS', overdrive: 'OVERDRIVE', storm: 'STORM' };
 
@@ -31,7 +42,7 @@ function pickItem(rank01) {
   return 'surge';
 }
 
-// roster: [{id, name, color, kind:'local'|'ai'|'remote'}]; authority: this client simulates AI craft.
+// roster: [{id, name, color, craft, kind:'local'|'ai'|'remote'}]; authority: this client simulates AI craft.
 // hooks: sfx(name, kart), net(type, data), local(type, kart, data)
 // opts: {laps, items:bool, difficulty:'easy'|'normal'|'hard', startItems:number (surge stock for time trial)}
 const DIFF = { easy: -0.08, normal: -0.02, hard: 0.035 };
@@ -47,8 +58,9 @@ export function createRace(track, roster, authority, hooks, opts) {
 
   roster.forEach((r, slot) => {
     const g = track.grid(slot);
+    const cs = craftById(r.craft);
     const k = {
-      id: r.id, name: r.name, color: r.color, kind: r.kind, slot,
+      id: r.id, name: r.name, color: r.color, kind: r.kind, slot, craft: cs.id, cs,
       owned: r.kind === 'local' || (r.kind === 'ai' && authority),
       ai: r.kind === 'ai',
       x: g.x, z: g.z, h: g.h, speed: 0, steer: 0,
@@ -91,7 +103,7 @@ export function createRace(track, roster, authority, hooks, opts) {
     if (k.shield > 0) { k.shield = 0; k.inv = 1; sfx('shield_hit', k); localEv('blocked', k); return; }
     k.drifting = false; k.charge = 0; k.tier = 0; k.boostT = 0;
     if (kind === 'storm') { k.stormT = 2.6; k.speed *= 0.55; k.inv = 0.5; sfx('hit', k); }
-    else { k.spinT = 1.2; k.inv = 3.2; sfx('spinout', k); }
+    else { k.spinT = 1.2 * (1.15 - 0.15 * k.cs.mass); k.inv = 3.2; sfx('spinout', k); }   // heavy craft recover a bit sooner
     localEv('hit', k, kind);
   }
 
@@ -136,7 +148,7 @@ export function createRace(track, roster, authority, hooks, opts) {
     const far = 10 + ((Math.max(0, k.speed) * 0.55) | 0);
     for (let q = 2; q < far; q += 2) c = Math.max(c, Math.abs(tr.curv[(k.idx + q) % n]));
     // fastest speed at which the craft can still follow the upcoming curvature with grip steering
-    const T = C.TURN * k.turnMul * 0.85;
+    const T = C.TURN * k.turnMul * k.cs.turn * 0.85;
     const vmax = T / (c + T * 0.22 / C.MAX);
     // rubber band against the best human
     let lead = -1e9;
@@ -185,7 +197,7 @@ export function createRace(track, roster, authority, hooks, opts) {
 
     // speed
     k.offroad = Math.abs(k.lat) > tr.half + 0.3;
-    let top = C.MAX * k.topMul, acc = C.ACC;
+    let top = C.MAX * k.topMul * k.cs.top, acc = C.ACC * k.cs.acc;
     if (k.boostT > 0) { k.boostT -= dt; top *= 1.3; acc *= 3.2; }
     else if (k.offroad) top *= 0.55;
     if (k.stormT > 0) top *= 0.6;
@@ -209,7 +221,7 @@ export function createRace(track, roster, authority, hooks, opts) {
       if (inp.drift) k.driftLock = true;
       k.drifting = false; k.charge = 0; k.tier = 0;
     } else {
-      k.charge += dt * (1 + 0.55 * k.steer * k.driftDir) * (k.offroad ? 0.3 : 1);
+      k.charge += dt * (1 + 0.55 * k.steer * k.driftDir) * (k.offroad ? 0.3 : 1) * k.cs.charge;
       const t = k.charge > C.TIER[2] ? 3 : k.charge > C.TIER[1] ? 2 : k.charge > C.TIER[0] ? 1 : 0;
       if (t > k.tier) { k.tier = t; sfx('drift_tier' + t, k); }
     }
@@ -220,7 +232,7 @@ export function createRace(track, roster, authority, hooks, opts) {
     k.driftAmt += ((k.drifting ? 1 : 0) - k.driftAmt) * Math.min(1, dt * (k.drifting ? 4.5 : 7));
     // Drift never out-turns grip by much: inner steer = 1.05x grip max, neutral = 0.38x (a wide, lazy arc),
     // counter-steer = 0 (holds the line). With tilt, "drift + the tilt you already have" ≈ the corner you wanted.
-    const gripMax = C.TURN * k.turnMul * (1 - 0.22 * clamp(sp01, 0, 1));
+    const gripMax = C.TURN * k.turnMul * k.cs.turn * (1 - 0.22 * clamp(sp01, 0, 1));
     const grip = k.steer * gripMax;
     const sd = k.steer * k.driftDir;
     const arc = k.driftDir * gripMax * Math.max(0, sd >= 0 ? 0.38 + 0.67 * sd : 0.38 + 0.38 * sd);
@@ -242,9 +254,11 @@ export function createRace(track, roster, authority, hooks, opts) {
       if (o === k || o.gone) continue;
       const dx = k.x - o.x, dz = k.z - o.z, d2 = dx * dx + dz * dz, R = C.RADIUS * 2;
       if (d2 < R * R && d2 > 1e-4) {
-        const d = Math.sqrt(d2), push = (R - d) * (o.owned ? 0.5 : 1);
+        // heavier craft get shoved less and lose less speed (w = 1 for equal weights)
+        const w = 2 * o.cs.mass / (k.cs.mass + o.cs.mass);
+        const d = Math.sqrt(d2), push = (R - d) * (o.owned ? 0.5 : 1) * w;
         k.x += dx / d * push; k.z += dz / d * push;
-        k.speed *= 0.985;
+        k.speed *= 1 - 0.015 * w;
         if (k.bumpCd <= 0) { k.bumpCd = 0.5; if (k === race.local || o === race.local) sfx('wall', k); }
       }
     }

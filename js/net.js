@@ -56,6 +56,15 @@ function sanitizeName(name) {
   return s || 'PILOT';
 }
 
+// Craft id + paint colour each player chose in the garage. Untrusted on the wire: whitelist the shape.
+function cleanProfile(p) {
+  const o = p && typeof p === 'object' ? p : {};
+  return {
+    craft: typeof o.craft === 'string' && /^[a-z]{2,12}$/.test(o.craft) ? o.craft : 'arc',
+    color: typeof o.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(o.color) ? o.color : '',
+  };
+}
+
 function makeCode() {
   let c = '';
   for (let i = 0; i < CODE_LENGTH; i++) {
@@ -112,7 +121,7 @@ function sortPlayers(list) {
 function copyPlayers(list) {
   const out = [];
   for (let i = 0; i < list.length; i++) {
-    out.push({ id: list[i].id, name: list[i].name, slot: list[i].slot });
+    out.push({ id: list[i].id, name: list[i].name, slot: list[i].slot, craft: list[i].craft, color: list[i].color });
   }
   return sortPlayers(out);
 }
@@ -126,7 +135,8 @@ function cleanPlayers(raw) {
       if (!p || typeof p !== 'object' || typeof p.id !== 'string') continue;
       let slot = Number(p.slot);
       if (!isFinite(slot)) slot = out.length;
-      out.push({ id: p.id, name: sanitizeName(p.name), slot: slot });
+      const pr = cleanProfile(p);
+      out.push({ id: p.id, name: sanitizeName(p.name), slot: slot, craft: pr.craft, color: pr.color });
     }
   }
   return sortPlayers(out);
@@ -214,10 +224,11 @@ export function createNet(handlers) {
     emit('onError', message);
   }
 
-  function newSession(role, name) {
+  function newSession(role, name, profile) {
     return {
       role: role,              // 'host' | 'client'
       name: sanitizeName(name),
+      profile: cleanProfile(profile),
       peer: null,
       code: '',
       myId: '',
@@ -402,11 +413,22 @@ export function createNet(handlers) {
     rec.id = 'p' + slot;
     rec.name = sanitizeName(d && typeof d === 'object' ? d.name : '');
     rec.last = now();
-    s.players.push({ id: rec.id, name: rec.name, slot: slot });
+    const pr = cleanProfile(d);
+    s.players.push({ id: rec.id, name: rec.name, slot: slot, craft: pr.craft, color: pr.color });
     sortPlayers(s.players);
     const list = copyPlayers(s.players);
     sendTo(rec.ev, { k: 'i', t: 'welcome', d: { id: rec.id, players: list } });
     hostBroadcast(s, { k: 'i', t: 'players', d: list }, rec);
+    emit('onPlayers', copyPlayers(s.players));
+  }
+
+  // A player changed craft/colour in the lobby: update the list and tell everyone.
+  function hostSetProfile(s, id, d) {
+    const p = s.players.find(function (q) { return q.id === id; });
+    if (!p) return;
+    const pr = cleanProfile(d);
+    p.craft = pr.craft; p.color = pr.color;
+    hostBroadcast(s, { k: 'i', t: 'players', d: copyPlayers(s.players) }, null);
     emit('onPlayers', copyPlayers(s.players));
   }
 
@@ -415,6 +437,7 @@ export function createNet(handlers) {
     rec.last = now();
     if (msg.k === 'i') {
       if (label === 'ev' && msg.t === 'hello') hostOnHello(s, rec, msg.d);
+      else if (label === 'ev' && msg.t === 'profile' && rec.id && !s.locked) hostSetProfile(s, rec.id, msg.d);
       return; // ping and anything unknown: activity only
     }
     if (!rec.id) return; // not through the handshake yet
@@ -477,7 +500,7 @@ export function createNet(handlers) {
       if (s.dead || s.peer !== peer) return;
       if (!s.pending) return; // re-open after a signalling reconnect
       s.myId = 'p0';
-      s.players = [{ id: 'p0', name: s.name, slot: 0 }];
+      s.players = [{ id: 'p0', name: s.name, slot: 0, craft: s.profile.craft, color: s.profile.color }];
       s.active = true;
       startHeartbeat(s);
       settle(s, code);
@@ -518,7 +541,7 @@ export function createNet(handlers) {
     }));
   }
 
-  function host(name) {
+  function host(name, profile) {
     return new Promise(function (resolve, reject) {
       try {
         teardown(session, new Error('Cancelled.'));
@@ -526,7 +549,7 @@ export function createNet(handlers) {
           reject(new Error('Networking library (PeerJS) failed to load.'));
           return;
         }
-        const s = newSession('host', name);
+        const s = newSession('host', name, profile);
         session = s;
         s.pending = { resolve: resolve, reject: reject };
         s.timer = setTimeout(guard(function () {
@@ -588,7 +611,7 @@ export function createNet(handlers) {
     s.ev = ev;
     ev.on('open', guard(function () {
       if (s.dead || s.ev !== ev) return;
-      sendTo(ev, { k: 'i', t: 'hello', d: { name: s.name } });
+      sendTo(ev, { k: 'i', t: 'hello', d: { name: s.name, craft: s.profile.craft, color: s.profile.color } });
     }));
     ev.on('data', guard(function (msg) { clientOnData(s, msg); }));
     ev.on('close', guard(function () {
@@ -615,7 +638,7 @@ export function createNet(handlers) {
     }
   }
 
-  function join(code, name) {
+  function join(code, name, profile) {
     return new Promise(function (resolve, reject) {
       try {
         teardown(session, new Error('Cancelled.'));
@@ -633,7 +656,7 @@ export function createNet(handlers) {
           reject(new Error('Networking library (PeerJS) failed to load.'));
           return;
         }
-        const s = newSession('client', name);
+        const s = newSession('client', name, profile);
         s.code = c;
         session = s;
         s.pending = { resolve: resolve, reject: reject };
@@ -691,6 +714,18 @@ export function createNet(handlers) {
     session = null;
   }
 
+  // Change this player's craft/colour while in the lobby.
+  function setProfile(profile) {
+    try {
+      const s = session;
+      if (!s || s.dead) return;
+      s.profile = cleanProfile(profile);
+      if (!s.active) return;
+      if (s.role === 'host') hostSetProfile(s, s.myId, s.profile);
+      else sendTo(s.ev, { k: 'i', t: 'profile', d: s.profile });
+    } catch (e) { /* never throw to callers */ }
+  }
+
   function setLocked(flag) {
     const s = session;
     if (s && !s.dead && s.role === 'host') s.locked = !!flag;
@@ -744,6 +779,7 @@ export function createNet(handlers) {
     host: host,
     join: join,
     leave: leave,
+    setProfile: setProfile,
     setLocked: setLocked,
     sendState: sendState,
     sendEvent: sendEvent,
