@@ -1,6 +1,6 @@
 // Three.js renderer: neon city, track ribbon, hover craft, effects, chase camera.
 import * as THREE from 'three';
-import { C } from './sim.js?v=5';
+import { C } from './sim.js?v=7';
 
 function canvasTex(w, h, draw, repeat) {
   const c = document.createElement('canvas');
@@ -20,51 +20,177 @@ function glowTex() {
   });
 }
 
+// Transparent centre, white edges; tinted via material colour.
+function vignetteTex() {
+  return canvasTex(128, 128, (g) => {
+    const r = g.createRadialGradient(64, 64, 0, 64, 64, 91);
+    r.addColorStop(0, 'rgba(255,255,255,0)'); r.addColorStop(0.5, 'rgba(255,255,255,0)');
+    r.addColorStop(0.78, 'rgba(255,255,255,0.35)'); r.addColorStop(1, 'rgba(255,255,255,1)');
+    g.fillStyle = r; g.fillRect(0, 0, 128, 128);
+  });
+}
+
+function pillPath(g, x, y, w, h) {
+  const r = h / 2;
+  g.beginPath();
+  g.moveTo(x + r, y);
+  g.lineTo(x + w - r, y); g.arcTo(x + w, y, x + w, y + r, r); g.arcTo(x + w, y + h, x + w - r, y + h, r);
+  g.lineTo(x + r, y + h); g.arcTo(x, y + h, x, y + r, r); g.arcTo(x, y, x + r, y, r);
+  g.closePath();
+}
+
+// Racer name on a dark translucent pill with a colour dot. 4:1 aspect.
+function nameTagTex(name, color) {
+  return canvasTex(512, 128, (g, w, h) => {
+    g.font = '600 54px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+    g.textBaseline = 'middle';
+    const full = String(name == null ? '' : name).trim() || '?';
+    const dotW = 46, padL = 26, padR = 32, maxText = w - 8 - padL - dotW - padR;
+    let s = full;
+    if (g.measureText(s).width > maxText) {
+      while (s.length > 1 && g.measureText(s + '…').width > maxText) s = s.slice(0, -1);
+      s += '…';
+    }
+    const tw = g.measureText(s).width;
+    const ph = 88, pw = Math.min(w - 4, padL + dotW + tw + padR), px = (w - pw) / 2, py = (h - ph) / 2;
+    pillPath(g, px, py, pw, ph);
+    g.fillStyle = 'rgba(8,10,20,0.66)'; g.fill();
+    g.lineWidth = 3; g.strokeStyle = 'rgba(255,255,255,0.14)'; g.stroke();
+    g.beginPath(); g.arc(px + padL + 14, h / 2, 14, 0, Math.PI * 2);
+    g.fillStyle = color || '#ffffff'; g.fill();
+    g.fillStyle = '#ffffff';
+    g.fillText(s, px + padL + dotW, h / 2 + 2);
+  });
+}
+
+const clamp01 = (x) => (x < 0 ? 0 : x > 1 ? 1 : x);
+const smooth01 = (x) => { x = clamp01(x); return x * x * (3 - 2 * x); };
+const sstep = (a, b, x) => smooth01((x - a) / (b - a));
+
 export async function createRenderer(canvas, quality) {
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: quality === 'high', powerPreference: 'high-performance' });
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(70, 1, 0.3, 5000);
   camera.position.set(0, 30, -60);
+  scene.add(camera);         // so camera-attached FX (speed lines, vignette) render
   let composer = null, bloom = null, useBloom = false;
   const R = { renderer, scene, camera };
   const glow = glowTex();
   let world = null;          // per-track group
   let dyn = null;            // per-race group
-  let craft = [];            // [{k, g, body, flame, shield, under}]
+  let craft = [];            // [{k, g, body, flame, shield, under, col, sAcc, bAcc, pt}]
+  let tags = [];             // [{k, s, tex}]
   let boxMeshes = [], trapPool = [], boltPool = [];
+  let ghost = null;
   let camH = 0, camShake = 0, fov = 70, time = 0;
   const camPos = new THREE.Vector3(), camLook = new THREE.Vector3();
+  const tmpV = new THREE.Vector3(), camFwd = new THREE.Vector3();
+  let resScale = 1;
 
-  // particles
-  const PN = 320;
-  const pPos = new Float32Array(PN * 3), pCol = new Float32Array(PN * 3), pVel = new Float32Array(PN * 3), pLife = new Float32Array(PN);
+  const WHITE = new THREE.Color(1, 1, 1);
+  const TIER_COL = ['#ffffff', '#0a84ff', '#ff9f0a', '#bf5af2'];
+  const TIER_C = TIER_COL.map(c => new THREE.Color(c));
+  const SPARK_RATE = [34, 48, 66, 92], SPARK_SIZE = [0.75, 0.95, 1.15, 1.4], SPARK_BRIGHT = [1, 1.15, 1.35, 1.65];
+  const STORM_C = new THREE.Color('#ffff66'), BOLT_C = new THREE.Color('#22e6ff');
+  const celebCol = new THREE.Color('#ffd60a');
+  const CONF_C = [celebCol, ...['#ffd60a', '#ff375f', '#30d158', '#0a84ff', '#bf5af2', '#ffffff', '#64d2ff'].map(c => new THREE.Color(c))];
+  const FW_C = ['#ffd60a', '#ff375f', '#64d2ff', '#bf5af2', '#30d158'].map(c => new THREE.Color(c));
+
+  // ---------- particles (single Points, per-particle size/gravity/drag/fade) ----------
+  const PN = 512;
+  const pPos = new Float32Array(PN * 3), pCol = new Float32Array(PN * 3), pBase = new Float32Array(PN * 3), pVel = new Float32Array(PN * 3);
+  const pLife = new Float32Array(PN), pFade = new Float32Array(PN), pGrav = new Float32Array(PN), pDrag = new Float32Array(PN);
+  const pSize = new Float32Array(PN).fill(1);
+  for (let i = 0; i < PN; i++) pPos[i * 3 + 1] = -999;
   let pNext = 0;
   const pGeo = new THREE.BufferGeometry();
   pGeo.setAttribute('position', new THREE.BufferAttribute(pPos, 3));
   pGeo.setAttribute('color', new THREE.BufferAttribute(pCol, 3));
-  const particles = new THREE.Points(pGeo, new THREE.PointsMaterial({
+  pGeo.setAttribute('psize', new THREE.BufferAttribute(pSize, 1));
+  const pMat = new THREE.PointsMaterial({
     size: 0.9, map: glow, vertexColors: true, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
-  }));
+  });
+  pMat.onBeforeCompile = (sh) => {
+    const v = sh.vertexShader;
+    if (v.includes('uniform float size;') && v.includes('gl_PointSize = size;')) {
+      sh.vertexShader = v.replace('uniform float size;', 'uniform float size;\nattribute float psize;')
+        .replace('gl_PointSize = size;', 'gl_PointSize = size * psize;');
+    }
+  };
+  const particles = new THREE.Points(pGeo, pMat);
   particles.frustumCulled = false;
   scene.add(particles);
   const tmpC = new THREE.Color();
-  function emit(x, y, z, vx, vy, vz, color, life) {
+  // col: THREE.Color. size/bright multiply the base point size / colour; grav in m/s², drag in 1/s.
+  function emit(x, y, z, vx, vy, vz, col, life, size = 1, bright = 1, grav = 9, drag = 0) {
     const i = pNext; pNext = (pNext + 1) % PN;
-    pPos[i * 3] = x; pPos[i * 3 + 1] = y; pPos[i * 3 + 2] = z;
-    pVel[i * 3] = vx; pVel[i * 3 + 1] = vy; pVel[i * 3 + 2] = vz;
-    tmpC.set(color);
-    pCol[i * 3] = tmpC.r; pCol[i * 3 + 1] = tmpC.g; pCol[i * 3 + 2] = tmpC.b;
-    pLife[i] = life;
+    const i3 = i * 3;
+    pPos[i3] = x; pPos[i3 + 1] = y; pPos[i3 + 2] = z;
+    pVel[i3] = vx; pVel[i3 + 1] = vy; pVel[i3 + 2] = vz;
+    pBase[i3] = col.r * bright; pBase[i3 + 1] = col.g * bright; pBase[i3 + 2] = col.b * bright;
+    pCol[i3] = pBase[i3]; pCol[i3 + 1] = pBase[i3 + 1]; pCol[i3 + 2] = pBase[i3 + 2];
+    pLife[i] = life; pFade[i] = life * 0.4; pGrav[i] = grav; pDrag[i] = drag; pSize[i] = size;
   }
+  function clearParticles() {
+    pLife.fill(0); pCol.fill(0);
+    for (let i = 0; i < PN; i++) pPos[i * 3 + 1] = -999;
+    pGeo.attributes.position.needsUpdate = true;
+    pGeo.attributes.color.needsUpdate = true;
+  }
+
+  // ---------- speed lines (camera space) ----------
+  const SLN = 64;
+  const slPos = new Float32Array(SLN * 6), slColA = new Float32Array(SLN * 6);
+  const slZ = new Float32Array(SLN), slCos = new Float32Array(SLN), slSin = new Float32Array(SLN), slR = new Float32Array(SLN);
+  const slLen = new Float32Array(SLN), slSpd = new Float32Array(SLN);
+  function slSpawn(i, initial) {
+    const a = Math.random() * Math.PI * 2;
+    slCos[i] = Math.cos(a); slSin[i] = Math.sin(a);
+    slR[i] = (3.4 + Math.random() * 3.2) * (slSin[i] < -0.5 ? 1.45 : 1);   // edges of the view; clear of the craft below centre
+    slZ[i] = initial ? -(1 + Math.random() * 43) : -(20 + Math.random() * 24);
+    slLen[i] = 0.6 + Math.random() * 0.8;
+    slSpd[i] = 0.8 + Math.random() * 0.45;
+  }
+  for (let i = 0; i < SLN; i++) slSpawn(i, true);
+  const slGeo = new THREE.BufferGeometry();
+  slGeo.setAttribute('position', new THREE.BufferAttribute(slPos, 3));
+  slGeo.setAttribute('color', new THREE.BufferAttribute(slColA, 3));
+  const slMat = new THREE.LineBasicMaterial({
+    vertexColors: true, transparent: true, opacity: 0, depthWrite: false, fog: false, blending: THREE.AdditiveBlending,
+  });
+  const speedLines = new THREE.LineSegments(slGeo, slMat);
+  speedLines.frustumCulled = false; speedLines.renderOrder = 10; speedLines.visible = false;
+  camera.add(speedLines);
+  let slI = 0, slBoost = 0;
+
+  // ---------- boost vignette (camera space quad just past the near plane) ----------
+  const VIG_D = 0.32;
+  const vigMat = new THREE.MeshBasicMaterial({
+    map: vignetteTex(), transparent: true, opacity: 0, depthTest: false, depthWrite: false, fog: false, blending: THREE.AdditiveBlending,
+  });
+  const vig = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), vigMat);
+  vig.position.z = -VIG_D; vig.renderOrder = 999; vig.frustumCulled = false; vig.visible = false;
+  camera.add(vig);
+  let vigI = 0;
+
+  // camera event state
+  const KICK_T = 0.4;
+  let kickT = 0, wasBoost = false, kickFocus = null;
+  let winT = 0, winA = 0;
+  let celebT = -1, celebCf = 0, celebFw = 0;
+  const CONF_T = [0, 0.45], FW_T = [0.25, 0.8, 1.35, 1.9, 2.45];
 
   scene.add(new THREE.HemisphereLight(0x8fb4ff, 0x1a0830, 1.6));
   const sun = new THREE.DirectionalLight(0xffffff, 1.4);
   sun.position.set(0.4, 1, 0.3);
   scene.add(sun);
 
+  const basePR = () => Math.min(window.devicePixelRatio || 1, quality === 'high' ? 2 : 1.25);
+  const applyPR = () => renderer.setPixelRatio(basePR() * resScale);
+
   R.setQuality = async (q) => {
     quality = q;
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, q === 'high' ? 2 : 1.25));
+    applyPR();
     useBloom = false;
     if (q === 'high') {
       try {
@@ -90,6 +216,7 @@ export async function createRenderer(canvas, quality) {
 
   R.resize = () => {
     const w = window.innerWidth, h = window.innerHeight;
+    if (Math.abs(renderer.getPixelRatio() - basePR() * resScale) > 1e-4) applyPR();
     renderer.setSize(w, h, false);
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
@@ -97,6 +224,18 @@ export async function createRenderer(canvas, quality) {
   };
   window.addEventListener('resize', R.resize);
   window.addEventListener('orientationchange', () => setTimeout(R.resize, 250));
+
+  // Adaptive resolution: effective pixel ratio = base(quality) × s, s ∈ [0.5, 1].
+  R.setResolutionScale = (s) => {
+    s = +s;
+    if (!Number.isFinite(s)) s = 1;
+    s = Math.min(1, Math.max(0.5, s));
+    if (Math.abs(s - resScale) < 0.005) return;
+    resScale = s;
+    applyPR();
+    R.resize();
+  };
+  R.getResolutionScale = () => resScale;
 
   function ribbon(track, latA, yA, latB, yB, vScale) {
     const n = track.n, pos = new Float32Array((n + 1) * 6), uv = new Float32Array((n + 1) * 4), idx = [];
@@ -384,16 +523,53 @@ export async function createRenderer(canvas, quality) {
     return { g, body, flame, shield, under };
   }
 
+  // Dispose a subtree's GPU resources (shared textures like `glow` are left alone).
+  function disposeTree(root) {
+    root.traverse(o => {
+      if (o.geometry && !o.isSprite) o.geometry.dispose();   // Sprite geometry is shared by three.js
+      if (o.material) o.material.dispose();
+    });
+  }
+
+  function resetFx() {
+    slI = 0; slBoost = 0; speedLines.visible = false; slMat.opacity = 0;
+    vigI = 0; vig.visible = false; vigMat.opacity = 0;
+    kickT = 0; wasBoost = false; kickFocus = null;
+    winT = 0; celebT = -1;
+  }
+
+  // Remove and dispose everything created by setRace / setGhost.
+  function cleanupRace() {
+    if (dyn) { scene.remove(dyn); disposeTree(dyn); dyn = null; }
+    for (const t of tags) t.tex.dispose();
+    tags = []; craft = []; boxMeshes = []; trapPool = []; boltPool = []; ghost = null;
+    clearParticles();
+    resetFx();
+  }
+
   R.setRace = (race) => {
-    if (dyn) scene.remove(dyn);
+    cleanupRace();
     dyn = new THREE.Group();
     scene.add(dyn);
     craft = race.karts.map(k => {
       const c = buildCraft(k.color);
       c.k = k;
+      c.col = new THREE.Color(k.color);
+      c.sAcc = 0; c.bAcc = 0; c.pt = k.tier | 0;
       dyn.add(c.g);
       return c;
     });
+    // name tags for everyone except the local player
+    for (const k of race.karts) {
+      if (k === race.local) continue;
+      const tex = nameTagTex(k.name, k.color);
+      const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false, fog: false, opacity: 0 }));
+      s.center.set(0.5, 0);
+      s.renderOrder = 5;
+      s.visible = false;
+      dyn.add(s);
+      tags.push({ k, s, tex });
+    }
     const boxG = new THREE.OctahedronGeometry(1.15);
     const boxW = new THREE.MeshBasicMaterial({ color: 0xffc531, wireframe: true });
     const boxS = new THREE.MeshBasicMaterial({ color: 0xff2bd6, transparent: true, opacity: 0.55, blending: THREE.AdditiveBlending, depthWrite: false });
@@ -413,23 +589,23 @@ export async function createRenderer(canvas, quality) {
       const b = new THREE.Mesh(boltG, boltM); b.scale.set(1, 1, 3.5); b.visible = false; dyn.add(b); boltPool.push(b);
     }
     const k = race.local || race.karts[0];
-    // intro: start in front of the craft, looking back at it, and swing round behind during the countdown
-    camH = k.h + Math.PI * 0.85;
-    camPos.set(k.x + Math.sin(k.h) * 12 + Math.cos(k.h) * 5, 4.5, k.z + Math.cos(k.h) * 12 - Math.sin(k.h) * 5);
-    camLook.set(k.x, 1, k.z);
+    if (k) {
+      // intro: start in front of the craft, looking back at it, and swing round behind during the countdown
+      camH = k.h + Math.PI * 0.85;
+      camPos.set(k.x + Math.sin(k.h) * 12 + Math.cos(k.h) * 5, 4.5, k.z + Math.cos(k.h) * 12 - Math.sin(k.h) * 5);
+      camLook.set(k.x, 1, k.z);
+    }
     fov = 60;
-    ghost = null;
   };
 
   // Translucent ghost craft for time trial.
-  let ghost = null;
   R.setGhost = (on) => {
     if (!dyn) return;
-    if (ghost) { dyn.remove(ghost.g); ghost = null; }
+    if (ghost) { dyn.remove(ghost.g); disposeTree(ghost.g); ghost = null; }
     if (!on) return;
     ghost = buildCraft('#ffffff');
     ghost.g.traverse(o => {
-      if (o.material) { o.material = o.material.clone(); o.material.transparent = true; o.material.opacity = 0.28; o.material.depthWrite = false; }
+      if (o.material) { const m = o.material; o.material = m.clone(); m.dispose(); o.material.transparent = true; o.material.opacity = 0.28; o.material.depthWrite = false; }
     });
     ghost.flame.visible = false; ghost.under.visible = false;
     ghost.g.visible = false;
@@ -443,16 +619,120 @@ export async function createRenderer(canvas, quality) {
 
   R.shake = (a) => { camShake = Math.max(camShake, a); };
 
-  const TIER_COL = ['#ffffff', '#22e6ff', '#ffc531', '#ff2bd6'];
+  // Victory celebration: confetti around the focus craft + fireworks in the sky ahead (~2.5 s).
+  R.celebrate = (color) => {
+    celebCol.set(typeof color === 'string' || typeof color === 'number' ? color : '#ffd60a');
+    celebT = 0; celebCf = 0; celebFw = 0;
+  };
+  function confetti(k, n) {
+    const sh = Math.sin(k.h), ch = Math.cos(k.h), fwd = Math.max(0, k.speed) * 0.85;
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * Math.PI * 2, r = Math.random() * 1.6, out = 2 + Math.random() * 5;
+      const ca = Math.cos(a), sa = Math.sin(a);
+      emit(k.x + ca * r, 1.2 + Math.random(), k.z + sa * r,
+        sh * fwd + ca * out, 7 + Math.random() * 7, ch * fwd + sa * out,
+        CONF_C[(Math.random() * CONF_C.length) | 0], 2.4 + Math.random() * 1.2,
+        0.6 + Math.random() * 0.35, 1.4, 2.6, 0.35);
+    }
+  }
+  function firework(idx) {
+    camera.getWorldDirection(camFwd);
+    let fx = camFwd.x, fz = camFwd.z;
+    const fl = Math.hypot(fx, fz) || 1; fx /= fl; fz /= fl;
+    const dist = 48 + Math.random() * 14, lat = (idx % 2 ? 1 : -1) * (4 + Math.random() * 16);
+    const cx = camera.position.x + fx * dist - fz * lat, cz = camera.position.z + fz * dist + fx * lat;
+    const cy = 11 + Math.random() * 7;
+    const col = idx % 2 === 0 ? celebCol : FW_C[(Math.random() * FW_C.length) | 0];
+    emit(cx, cy, cz, 0, 0, 0, WHITE, 0.25, 9, 2, 0, 0);       // flash
+    for (let i = 0; i < 46; i++) {
+      const z = Math.random() * 2 - 1, a = Math.random() * Math.PI * 2, rr = Math.sqrt(1 - z * z);
+      const s = 11 + Math.random() * 4;
+      emit(cx, cy, cz, Math.cos(a) * rr * s, z * s + 1.5, Math.sin(a) * rr * s,
+        i % 4 === 0 ? WHITE : col, 1.3 + Math.random() * 0.5, 2.2 + Math.random() * 0.8, 1.6, 3.2, 1.5);
+    }
+  }
+  function runCeleb(dt, k) {
+    if (celebT < 0) return;
+    celebT += dt;
+    while (celebCf < CONF_T.length && celebT >= CONF_T[celebCf]) { if (k) confetti(k, celebCf === 0 ? 70 : 45); celebCf++; }
+    while (celebFw < FW_T.length && celebT >= FW_T[celebFw]) { firework(celebFw); celebFw++; }
+    if (celebCf >= CONF_T.length && celebFw >= FW_T.length) celebT = -1;
+  }
+
+  // Speed lines + boost vignette, both camera-attached.
+  function updateFx(k, col, dt) {
+    const live = !!k && !k.finished;
+    const boosting = live && k.boostT > 0;
+    const speed = k ? Math.max(0, k.speed) : 0, sp01 = speed / C.MAX;
+    const tgt = live ? Math.min(1, clamp01((sp01 - 0.72) / 0.28) * 0.5 + (boosting ? 0.5 : 0)) : 0;
+    slI += (tgt - slI) * Math.min(1, dt * (tgt > slI ? 5 : 3));
+    slBoost += ((boosting ? 1 : 0) - slBoost) * Math.min(1, dt * 5);
+    if (slI < 0.01) speedLines.visible = false;
+    else {
+      speedLines.visible = true;
+      const mv = (26 + speed * 1.7) * (1 + slBoost * 0.35) * dt;
+      const len = 2 + 7 * slI;
+      const xs = Math.min(1.6, Math.max(1, 1 + (camera.aspect - 1) * 0.5));
+      for (let i = 0; i < SLN; i++) {
+        slZ[i] += mv * slSpd[i];
+        if (slZ[i] > -0.8) slSpawn(i, false);
+        const z = slZ[i], x = slCos[i] * slR[i] * xs, y = slSin[i] * slR[i], i6 = i * 6;
+        slPos[i6] = x; slPos[i6 + 1] = y; slPos[i6 + 2] = z;
+        slPos[i6 + 3] = x; slPos[i6 + 4] = y; slPos[i6 + 5] = z - len * slLen[i];
+        const b = clamp01(1 - (-z - 6) / 30);   // dim far away, full near the lens
+        slColA[i6] = b; slColA[i6 + 1] = b; slColA[i6 + 2] = b;   // head; tail stays black (additive → fades)
+      }
+      slGeo.attributes.position.needsUpdate = true;
+      slGeo.attributes.color.needsUpdate = true;
+      slMat.opacity = slI * 0.65;
+      slMat.color.copy(WHITE);
+      if (col) slMat.color.lerp(col, slBoost * 0.75);
+    }
+    const vt = boosting ? 0.35 : 0;
+    vigI += (vt - vigI) * Math.min(1, dt * (vt > vigI ? 7 : 2.2));
+    if (vigI < 0.005) vig.visible = false;
+    else {
+      vig.visible = true;
+      vigMat.opacity = vigI;
+      vigMat.color.copy(WHITE);
+      if (col) vigMat.color.lerp(col, 0.8);
+      const hh = VIG_D * Math.tan(camera.fov * Math.PI / 360) * 1.04;
+      vig.scale.set(hh * 2 * camera.aspect, hh * 2, 1);
+    }
+  }
+
+  // Name tags: fade with distance, hidden behind the camera / for gone craft / for the focus.
+  function updateTags(focus) {
+    if (!tags.length) return;
+    camera.getWorldDirection(camFwd);
+    const cp = camera.position;
+    for (let i = 0; i < tags.length; i++) {
+      const t = tags[i], k = t.k, s = t.s;
+      if (k.gone || k === focus) { s.visible = false; continue; }
+      const dx = k.x - cp.x, dy = 2.4 - cp.y, dz = k.z - cp.z;
+      const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      const front = dx * camFwd.x + dy * camFwd.y + dz * camFwd.z > 0.5;
+      const a = front ? sstep(6, 10, d) * (1 - sstep(70, 110, d)) : 0;
+      if (a < 0.02) { s.visible = false; continue; }
+      s.visible = true;
+      s.material.opacity = a;
+      const h = 0.6 + 0.075 * d;     // grows with distance so it stays legible from 15 to 80 m
+      s.scale.set(h * 4, h, 1);
+      s.position.set(k.x, 2.2 + Math.sin(time * 3 + k.slot) * 0.07 + (k.hop || 0) * 0.35, k.z);
+    }
+  }
 
   // Update scene from race state. focus = craft the camera follows.
   R.update = (race, focus, dt) => {
     time += dt;
     if (R.padMat) R.padMat.opacity = 0.6 + 0.4 * Math.sin(time * 8);
+    const cpos = camera.position;
+    let focusCol = null;
     for (const c of craft) {
       const k = c.k;
       c.g.visible = !k.gone;
       if (k.gone) continue;
+      if (k === focus) focusCol = c.col;
       const bob = Math.sin(time * 3 + k.slot) * 0.07;
       c.g.position.set(k.x, 0.75 + bob + k.hop * 0.35, k.z);
       c.g.rotation.y = k.h;
@@ -460,32 +740,67 @@ export async function createRenderer(canvas, quality) {
       const boosting = k.boostT > 0, sp01 = Math.max(0, k.speed) / C.MAX;
       const fl = (boosting ? 1.5 : 0.25 + sp01 * 0.6) * (0.85 + Math.random() * 0.3);
       c.flame.scale.set(boosting ? 1.5 : 1, boosting ? 1.5 : 1, fl);
-      c.flame.material.color.set(boosting ? '#ffffff' : k.color);
+      c.flame.material.color.copy(boosting ? WHITE : c.col);
       c.shield.visible = k.shield > 0;
       if (c.shield.visible) c.shield.rotation.y = time * 2;
       c.g.visible = !(k.inv > 0 && k.spinT <= 0 && Math.floor(time * 14) % 2 === 0);
+      // particle emission only for craft the camera can plausibly see
+      const ex = k.x - cpos.x, ez = k.z - cpos.z;
+      const near = k === focus || ex * ex + ez * ez < 150 * 150;
       const sh = Math.sin(k.h), ch = Math.cos(k.h);
-      if (k.drifting && Math.random() < 0.7) {
+      const tr = Math.min(3, Math.max(0, k.tier | 0));
+      if (k.drifting && near) {
         const side = -k.driftDir;   // sparks from the outside rear pod
-        emit(k.x - sh * 1.4 + ch * side * 1.1, 0.25, k.z - ch * 1.4 - sh * side * 1.1,
-          -sh * k.speed * 0.3 + (Math.random() - 0.5) * 6, 2 + Math.random() * 4, -ch * k.speed * 0.3 + (Math.random() - 0.5) * 6,
-          TIER_COL[k.tier], 0.35);
-      }
-      if (boosting && Math.random() < 0.8) {
-        emit(k.x - sh * 2.4 + (Math.random() - 0.5), 0.8, k.z - ch * 2.4 + (Math.random() - 0.5),
-          -sh * 12, Math.random() * 2, -ch * 12, k.color, 0.45);
-      }
-      if (k.stormT > 0 && Math.random() < 0.5) emit(k.x + (Math.random() - 0.5) * 3, 1 + Math.random() * 2, k.z + (Math.random() - 0.5) * 3, 0, 3, 0, '#ffff66', 0.3);
+        const spread = 6 + tr * 2;
+        c.sAcc = Math.min(6, c.sAcc + SPARK_RATE[tr] * dt);
+        while (c.sAcc >= 1) {
+          c.sAcc -= 1;
+          emit(k.x - sh * 1.4 + ch * side * 1.1, 0.25, k.z - ch * 1.4 - sh * side * 1.1,
+            // world velocity ~55% of the craft's, so sparks spray a few metres behind instead of into the chase camera
+            sh * k.speed * 0.55 + ch * side * 4 + (Math.random() - 0.5) * spread, 2 + Math.random() * (4 + tr), ch * k.speed * 0.55 - sh * side * 4 + (Math.random() - 0.5) * spread,
+            TIER_C[tr], 0.3 + tr * 0.04, SPARK_SIZE[tr], SPARK_BRIGHT[tr]);
+        }
+        if (tr > c.pt) {
+          // tier-up burst: radial ring in the tier colour, carried along with the craft
+          const n = 10 + tr * 6, vx = sh * k.speed * 0.7, vz = ch * k.speed * 0.7;
+          const bx = k.x - sh * 1.6, bz = k.z - ch * 1.6;
+          for (let i = 0; i < n; i++) {
+            const a = (i / n) * Math.PI * 2 + Math.random() * 0.3, s = 7 + Math.random() * 4;
+            emit(bx, 0.5, bz, vx + Math.cos(a) * s, 1 + Math.random() * 3, vz + Math.sin(a) * s,
+              TIER_C[tr], 0.35 + Math.random() * 0.15, 1.2 + tr * 0.15, 1.6, 4, 2);
+          }
+        }
+      } else c.sAcc = 0;
+      c.pt = tr;
+      if (boosting && near) {
+        c.bAcc = Math.min(6, c.bAcc + 48 * dt);
+        while (c.bAcc >= 1) {
+          c.bAcc -= 1;
+          // carried along at ~80% of craft speed so the trail stays short and never washes over the chase camera
+          const fv = Math.max(0, k.speed) * 0.8;
+          emit(k.x - sh * 2.2 + (Math.random() - 0.5) * 0.6, 0.7, k.z - ch * 2.2 + (Math.random() - 0.5) * 0.6,
+            sh * fv + (Math.random() - 0.5) * 2, Math.random() * 1.5, ch * fv + (Math.random() - 0.5) * 2, c.col, 0.28, 0.6);
+        }
+      } else c.bAcc = 0;
+      if (k.stormT > 0 && near && Math.random() < 0.5) emit(k.x + (Math.random() - 0.5) * 3, 1 + Math.random() * 2, k.z + (Math.random() - 0.5) * 3, 0, 3, 0, STORM_C, 0.3);
     }
     for (let i = 0; i < PN; i++) {
       if (pLife[i] <= 0) continue;
       pLife[i] -= dt;
-      if (pLife[i] <= 0) { pPos[i * 3 + 1] = -999; continue; }
-      pPos[i * 3] += pVel[i * 3] * dt; pPos[i * 3 + 1] += pVel[i * 3 + 1] * dt; pPos[i * 3 + 2] += pVel[i * 3 + 2] * dt;
-      pVel[i * 3 + 1] -= 9 * dt;
+      const i3 = i * 3;
+      if (pLife[i] <= 0) { pPos[i3 + 1] = -999; pCol[i3] = 0; pCol[i3 + 1] = 0; pCol[i3 + 2] = 0; continue; }
+      if (pDrag[i] > 0) {
+        const dr = Math.max(0, 1 - pDrag[i] * dt);
+        pVel[i3] *= dr; pVel[i3 + 1] *= dr; pVel[i3 + 2] *= dr;
+      }
+      pPos[i3] += pVel[i3] * dt; pPos[i3 + 1] += pVel[i3 + 1] * dt; pPos[i3 + 2] += pVel[i3 + 2] * dt;
+      pVel[i3 + 1] -= pGrav[i] * dt;
+      const f = pLife[i] < pFade[i] ? pLife[i] / pFade[i] : 1;
+      pCol[i3] = pBase[i3] * f; pCol[i3 + 1] = pBase[i3 + 1] * f; pCol[i3 + 2] = pBase[i3 + 2] * f;
     }
     pGeo.attributes.position.needsUpdate = true;
     pGeo.attributes.color.needsUpdate = true;
+    pGeo.attributes.psize.needsUpdate = true;
 
     for (let i = 0; i < boxMeshes.length; i++) {
       const m = boxMeshes[i], b = race.boxes[i];
@@ -503,14 +818,25 @@ export async function createRenderer(canvas, quality) {
       m.visible = !!b;
       if (b) {
         m.position.set(b.x, 0.9, b.z); m.rotation.y = b.h;
-        emit(b.x, 0.9, b.z, (Math.random() - 0.5) * 4, 1, (Math.random() - 0.5) * 4, '#22e6ff', 0.3);
+        emit(b.x, 0.9, b.z, (Math.random() - 0.5) * 4, 1, (Math.random() - 0.5) * 4, BOLT_C, 0.3);
       }
     }
 
     // chase camera
     const k = focus;
-    if (!k) return;
+    if (!k) {
+      updateFx(null, null, dt);
+      updateTags(null);
+      runCeleb(dt, null);
+      return;
+    }
     const boosting = k.boostT > 0, sp01 = Math.max(0, k.speed) / C.MAX;
+    // boost-start kick (FOV punch + small shake) on the 0 → >0 edge
+    if (k !== kickFocus) { kickFocus = k; wasBoost = boosting; }
+    else if (boosting && !wasBoost && !k.finished) { kickT = KICK_T; camShake = Math.max(camShake, 0.15); }
+    wasBoost = boosting;
+    kickT = Math.max(0, kickT - dt);
+
     camH += Math.atan2(Math.sin(k.h - camH), Math.cos(k.h - camH)) * Math.min(1, dt * (race.state === 'count' ? 1.3 : k.spinT > 0 ? 2 : 5.5));
     const back = 8.4 + sp01 * 1.2 + (boosting ? 1.4 : 0), up = 3.6;
     const tx = k.x - Math.sin(camH) * back, tz = k.z - Math.cos(camH) * back;
@@ -519,20 +845,43 @@ export async function createRenderer(canvas, quality) {
     camLook.x += (k.x + Math.sin(k.h) * 7 - camLook.x) * Math.min(1, dt * 12);
     camLook.z += (k.z + Math.cos(k.h) * 7 - camLook.z) * Math.min(1, dt * 12);
     camLook.y = 1.4;
+
+    // victory orbit, blended in from the chase cam over ~1.2 s
+    if (k.finished) {
+      if (winT === 0) winA = Math.atan2(camPos.x - k.x, camPos.z - k.z);
+      winT += dt; winA += 0.35 * dt;
+    } else winT = 0;
+    const wb = smooth01(winT / 1.2);
+
     camShake = Math.max(0, camShake - dt * 2.5);
-    const sx = (Math.random() - 0.5) * camShake, sy = (Math.random() - 0.5) * camShake;
-    camera.position.set(camPos.x + sx, camPos.y + sy + (boosting ? Math.random() * 0.05 : 0), camPos.z);
-    camera.lookAt(camLook);
-    camera.rotateZ(-k.steer * 0.045 * sp01 - (k.driftAmt || 0) * k.driftDir * 0.05);
-    const fovT = 66 + sp01 * 8 + (boosting ? 10 : 0);
+    const shk = camShake * (1 - wb * 0.8);
+    const sx = (Math.random() - 0.5) * shk, sy = (Math.random() - 0.5) * shk;
+    let cx = camPos.x, cy = camPos.y, cz = camPos.z, lx = camLook.x, ly = camLook.y, lz = camLook.z;
+    if (wb > 0) {
+      const ox = k.x + Math.sin(winA) * 9, oz = k.z + Math.cos(winA) * 9;
+      cx += (ox - cx) * wb; cy += (3.2 - cy) * wb; cz += (oz - cz) * wb;
+      lx += (k.x - lx) * wb; ly += (1.5 - ly) * wb; lz += (k.z - lz) * wb;
+    }
+    camera.position.set(cx + sx, cy + sy + (boosting ? Math.random() * 0.05 * (1 - wb) : 0), cz);
+    tmpV.set(lx, ly, lz);
+    camera.lookAt(tmpV);
+    camera.rotateZ((-k.steer * 0.045 * sp01 - (k.driftAmt || 0) * k.driftDir * 0.05) * (1 - wb));
+    const fovT = (66 + sp01 * 8 + (boosting ? 10 : 0)) * (1 - wb) + 58 * wb;
     fov += (fovT - fov) * Math.min(1, dt * (fovT > fov ? 6 : 2));
-    if (Math.abs(camera.fov - fov) > 0.05) { camera.fov = fov; camera.updateProjectionMatrix(); }
+    const kk = kickT / KICK_T, fovF = fov + 4 * kk * kk;
+    if (Math.abs(camera.fov - fovF) > 0.05) { camera.fov = fovF; camera.updateProjectionMatrix(); }
     if (R.sky) R.sky.position.copy(camera.position);
+
+    updateFx(k, focusCol, dt);
+    updateTags(k);
+    runCeleb(dt, k);
   };
 
   // Slow orbit for menus.
   R.orbit = (dt) => {
     time += dt;
+    if (dyn) cleanupRace();
+    speedLines.visible = false; vig.visible = false; celebT = -1;
     const t = R.track;
     if (!t) return;
     const i = Math.floor((time * 9) % t.n), j = (i + 30) % t.n;
@@ -540,7 +889,6 @@ export async function createRenderer(canvas, quality) {
     camera.lookAt(t.px[j], 2, t.pz[j]);
     if (camera.fov !== 75) { camera.fov = 75; camera.updateProjectionMatrix(); }
     if (R.sky) R.sky.position.copy(camera.position);
-    if (dyn) { scene.remove(dyn); dyn = null; craft = []; }
   };
 
   R.render = () => { if (useBloom && composer) composer.render(); else renderer.render(scene, camera); };

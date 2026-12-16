@@ -1,11 +1,11 @@
 // VOLTLINE — game flow: modes (race / time trial / grand prix / online), records, ghost, results.
-import { TRACKS, buildTrack } from './track.js?v=5';
-import { createRace, C, COLORS, AI_NAMES } from './sim.js?v=5';
-import { createRenderer } from './render.js?v=5';
-import { createInput } from './input.js?v=5';
-import { createUI } from './ui.js?v=5';
-import { audio } from './audio.js?v=5';
-import { createNet } from './net.js?v=5';
+import { TRACKS, buildTrack } from './track.js?v=7';
+import { createRace, C, COLORS, AI_NAMES } from './sim.js?v=7';
+import { createRenderer } from './render.js?v=7';
+import { createInput } from './input.js?v=7';
+import { createUI } from './ui.js?v=7';
+import { audio } from './audio.js?v=7';
+import { createNet } from './net.js?v=7';
 
 const GRID = 6;
 const GP_POINTS = [10, 8, 6, 4, 2, 1];
@@ -93,12 +93,67 @@ let lobbyLaps = 3;
 
 function broadcastInfo() { if (online && net.isHost) net.sendEvent('info', { t: trackIndex, laps: settings.laps }); }
 
-function buzz(p) { if (settings && settings.haptics && navigator.vibrate) { try { navigator.vibrate(p); } catch (e) { /* ignore */ } } }
+function buzz(p) {
+  if (!settings || !settings.haptics || !navigator.vibrate || !ui.isTouch) return;
+  if (navigator.userActivation && !navigator.userActivation.hasBeenActive) return;   // browsers block it before the first tap
+  try { navigator.vibrate(p); } catch (e) { /* ignore */ }
+}
 
 function prepControls() {
   audio.unlock();
   if (settings.control === 'tilt') input.enableTilt();   // inside the tap: iOS permission prompt
+  enterFullscreen();                                     // also needs the tap (Android: hides browser chrome)
 }
+
+// ---------- device integration ----------
+const isTouch = !!ui.isTouch;
+function enterFullscreen() {
+  if (!isTouch) return;
+  const d = document, el = d.documentElement;
+  if (d.fullscreenElement || d.webkitFullscreenElement) return;
+  const req = el.requestFullscreen || el.webkitRequestFullscreen;
+  if (!req) return;   // iPhone Safari: no element fullscreen; "Add to Home Screen" gives fullscreen instead
+  try {
+    const p = req.call(el, { navigationUI: 'hide' });
+    const lock = () => { try { if (screen.orientation && screen.orientation.lock) screen.orientation.lock('landscape').catch(() => {}); } catch (e) { /* ignore */ } };
+    if (p && p.then) p.then(lock).catch(() => {}); else lock();
+  } catch (e) { /* ignore */ }
+}
+
+// Keep the screen awake while racing: with tilt steering nobody touches the screen, so phones would dim and lock.
+let wakeLock = null, wantWake = false;
+async function acquireWake() {
+  wantWake = true;
+  if (wakeLock || !('wakeLock' in navigator) || document.hidden) return;
+  try {
+    wakeLock = await navigator.wakeLock.request('screen');
+    wakeLock.addEventListener('release', () => { wakeLock = null; });
+  } catch (e) { wakeLock = null; }
+}
+function releaseWake() {
+  wantWake = false;
+  if (wakeLock) { try { wakeLock.release(); } catch (e) { /* ignore */ } wakeLock = null; }
+}
+
+// Adaptive resolution: drop render resolution when the frame rate sags, raise it again when there is headroom.
+const perf = { acc: 0, n: 0, good: 0 };
+function adaptResolution(rawDt) {
+  if (!R || !R.setResolutionScale || document.hidden || rawDt > 0.25) return;
+  perf.acc += rawDt; perf.n++;
+  if (perf.acc < 2) return;
+  const avg = perf.acc / perf.n;
+  perf.acc = 0; perf.n = 0;
+  const s = R.getResolutionScale ? R.getResolutionScale() : 1;
+  if (avg > 1 / 48 && s > 0.55) { R.setResolutionScale(Math.max(0.5, s - 0.1)); perf.good = 0; }
+  else if (avg < 1 / 58) { if (++perf.good >= 3 && s < 1) { R.setResolutionScale(Math.min(1, s + 0.1)); perf.good = 0; } }
+  else perf.good = 0;
+}
+
+// First-time coaching: a few contextual tips during the first races, then never again.
+const coach = store.get('voltline.coach', { races: 0, item: false });
+let tipCd = 0, tipsThisRace = 0;
+function coachActive() { return coach.races < 3 && play && play.kind !== 'online'; }
+function saveCoach() { store.set('voltline.coach', coach); }
 
 function applySettings(s) {
   const prev = settings;
@@ -152,6 +207,7 @@ function leaveRoom() {
 
 function endRace() {
   clearTimers();
+  releaseWake();
   race = null; mode = 'menu'; paused = false; resultsShown = false; silent = false;
   ghostRun = null; ghostRec = null;
   ui.setPaused(false); ui.countdown(null);
@@ -230,6 +286,8 @@ function launch(msg) {
     }
   }
   mode = 'race'; calibrated = false; sendT = 0;
+  tipCd = 4; tipsThisRace = 0;
+  acquireWake();
   ui.show('hud');
   ui.setControlMode(settings.control, settings.autoAccel);
   audio.setMusic(null);
@@ -249,20 +307,26 @@ function onRaceEvent(type, k, d) {
     ui.countdown(d > 0 ? d : 'GO');
     audio.sfx(d > 0 ? 'count_beep' : 'count_go');
     if (d === 0) { audio.setMusic('race'); later(() => ui.countdown(null), 900); buzz(25); }
+    if (d === 2 && coach.races < 2 && play.kind !== 'online') ui.toast('Tip: tap Drift right on “Go” for a rocket start', 'info');
     return;
   }
   if (type === 'storm') { ui.flash('#ffd60a'); R.shake(0.5); if (k && k !== me) ui.toast('Storm — ' + k.name, 'bad'); return; }
   if (k !== me) return;
   if (type === 'lap') {
     const prevBest = rec(track.def.name).lap;
-    ui.lapSplit(d.lap, Math.round(d.lt * 1000), prevBest == null || d.lt * 1000 < prevBest);
+    ui.lapSplit(d.lap, Math.round(d.lt * 1000), d.isBest && (prevBest == null || d.lt * 1000 < prevBest));
     buzz(20);
     if (d.lap === race.laps - 1) { later(() => ui.banner('Final Lap'), 1600); audio.sfx('final_lap'); audio.setMusic('final'); }
     else audio.sfx('lap');
   } else if (type === 'finish') {
-    ui.lapSplit(d.lap, Math.round(d.lt * 1000), false);
-    later(() => ui.banner('Finish'), 900);
-    audio.sfx('finish'); audio.setMusic('results'); buzz([30, 40, 30]);
+    const rr = rec(track.def.name);
+    ui.lapSplit(d.lap, Math.round(d.lt * 1000), d.isBest && (rr.lap == null || d.lt * 1000 < rr.lap));
+    const prevRace = rr.race[race.laps];
+    const won = play.kind === 'trial' ? (prevRace == null || me.finishTime * 1000 < prevRace) : me.pos === 1;
+    later(() => ui.banner(play.kind === 'trial' ? (won ? 'New Record' : 'Finish') : won ? 'You Win' : 'Finish'), 900);
+    if (won && R.celebrate) later(() => R.celebrate(me.color), 500);
+    audio.sfx('finish'); audio.setMusic('results'); buzz(won ? [40, 60, 40, 60, 80] : [30, 40, 30]);
+    if (coach.races < 3) { coach.races++; saveCoach(); }
     later(() => finishFlow(), play.kind === 'trial' ? 2200 : 2800);
   } else if (type === 'hit') { ui.flash(d === 'storm' ? '#ffd60a' : '#ff453a'); R.shake(0.9); buzz(70); }
   else if (type === 'blocked') ui.toast('Shield blocked', 'good');
@@ -270,6 +334,7 @@ function onRaceEvent(type, k, d) {
   else if (type === 'miniboost') { ui.toast(['', 'Boost', 'Super Boost', 'Ultra Boost'][d], 'good'); buzz(10 + d * 12); }
   else if (type === 'overtake') audio.sfx('overtake', { vol: 0.5 });
   else if (type === 'wall') { R.shake(0.35); buzz(15); }
+  else if (type === 'respawn') { ui.toast('Back on track', 'info'); buzz(30); }
 }
 
 // Player finished: store records, fast-forward AI (solo), then show results.
@@ -438,15 +503,38 @@ function frameRace(dt, forced) {
   hud.tier = me.tier; hud.boosting = me.boostT > 0;
   hud.wrongWay = me.wrongWay; hud.slip = me.slip; hud.shield = me.shield > 0;
   hud.deltaMs = delta;
+  hud.steer = me.steer;
   ui.setHud(hud);
   ui.updateMinimap(dots);
+  if (coachActive() && race.state === 'run' && !me.finished && !paused) coachTick(me, dt);
+}
+
+// Contextual tips: drift into corners, use items. Cheap checks, rate-limited.
+function coachTick(me, dt) {
+  tipCd -= dt;
+  if (tipCd > 0) return;
+  if (me.item && me.rollT <= 0 && !coach.item && play.kind !== 'trial') {
+    coach.item = true; saveCoach();
+    ui.toast(ui.isTouch ? 'Tap the item icon to use it' : 'Press Shift or E to use your item', 'info');
+    tipCd = 6; return;
+  }
+  if (tipsThisRace >= 2 || me.drifting || me.speed < C.MAX * 0.55) return;
+  const tr = track;
+  let c = 0;
+  for (let q = 10; q < 34; q += 3) c = Math.max(c, Math.abs(tr.curv[(me.idx + q) % tr.n]));
+  if (c > 0.013) {
+    tipsThisRace++; tipCd = 12;
+    ui.toast(ui.isTouch ? 'Corner ahead — hold Drift and steer in' : 'Corner ahead — hold Space and steer in', 'info');
+  }
 }
 
 let last = 0;
 function frame(t) {
   requestAnimationFrame(frame);
-  const dt = Math.min(0.05, Math.max(0.001, (t - last) / 1000));
+  const raw = (t - last) / 1000;
+  const dt = Math.min(0.05, Math.max(0.001, raw));
   last = t;
+  if (mode === 'race') adaptResolution(raw);
   try {
     if (mode === 'race' && race) frameRace(dt);
     else R.orbit(dt);
@@ -465,7 +553,10 @@ async function boot() {
   ui.show('title');
   const unlock = () => { audio.unlock(); if (mode === 'menu') audio.setMusic('menu'); window.removeEventListener('pointerdown', unlock); };
   window.addEventListener('pointerdown', unlock);
-  document.addEventListener('visibilitychange', () => { if (document.hidden && mode === 'race' && !online && !resultsShown) setPaused(true); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && mode === 'race' && !online && !resultsShown) setPaused(true);
+    if (!document.hidden && wantWake) acquireWake();   // the lock is dropped whenever the page is hidden
+  });
   window.__voltline = { get race() { return race; }, get R() { return R; }, get play() { return play; }, get gp() { return gp; }, ui, net, input, fmt,
     // debug/test hook: advance one game frame with injected input (no rendering)
     tick(dt, inp) { if (mode === 'race' && race) frameRace(dt, inp); } };

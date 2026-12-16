@@ -1,5 +1,5 @@
 // Race simulation: craft physics, drift boosts, items, AI, and network state hooks.
-import { wrapAngle } from './track.js?v=5';
+import { wrapAngle } from './track.js?v=7';
 
 export const C = {
   MAX: 43, ACC: 24, BRAKE: 55, TURN: 1.5, KMH: 6,
@@ -56,7 +56,7 @@ export function createRace(track, roster, authority, hooks, opts) {
       drifting: false, driftDir: 0, driftAmt: 0, charge: 0, tier: 0, driftLock: false, hop: 0,
       boostT: 0, spinT: 0, spin: 0, inv: 0, shield: 0, stormT: 0,
       item: null, itemN: 0, rollT: 0, slipAcc: 0, lapStart: 0, lapTimes: [], bestLap: null, slip: false, offroad: false, wrongWay: false,
-      padCd: 0, wallCd: 0, bumpCd: 0, launchAt: -1,
+      padCd: 0, wallCd: 0, bumpCd: 0, launchAt: -1, stuckT: 0,
       finished: false, finishTime: null, gone: false,
       topMul: 1, turnMul: 1, aiLat: 0, aiT: 0, aiItemT: 0, aiBase: 1,
       net: null, yawVis: 0, lean: 0,
@@ -245,7 +245,7 @@ export function createRace(track, roster, authority, hooks, opts) {
         const d = Math.sqrt(d2), push = (R - d) * (o.owned ? 0.5 : 1);
         k.x += dx / d * push; k.z += dz / d * push;
         k.speed *= 0.985;
-        if (k.bumpCd <= 0) { k.bumpCd = 0.5; if (k === race.local || o === race.local) sfx('hit', k); }
+        if (k.bumpCd <= 0) { k.bumpCd = 0.5; if (k === race.local || o === race.local) sfx('wall', k); }
       }
     }
 
@@ -269,6 +269,17 @@ export function createRace(track, roster, authority, hooks, opts) {
     if (ds < -tr.len / 2) ds += tr.len; else if (ds > tr.len / 2) ds -= tr.len;
     k.lastS = loc.s; k.dist += ds;
     k.wrongWay = k.speed > 6 && Math.cos(k.h - tr.heading[k.idx]) < -0.25;
+
+    // stuck recovery: nosed into a wall at ~0 speed (steering needs speed, so this can trap a craft)
+    if (race.state === 'run' && k.spinT <= 0 && inp.accel && Math.abs(k.speed) < 3) k.stuckT += dt;
+    else k.stuckT = Math.max(0, k.stuckT - dt * 2);
+    if (k.stuckT > (k.ai ? 2.2 : 3.2)) {
+      const i = k.idx;
+      k.x = tr.px[i]; k.z = tr.pz[i]; k.h = tr.heading[i]; k.lat = 0;
+      k.speed = 12; k.drifting = false; k.driftAmt = 0; k.charge = 0; k.tier = 0;
+      k.inv = Math.max(k.inv, 1.5); k.stuckT = 0; k.yawVis = 0;
+      localEv('respawn', k);
+    }
     const lap = Math.max(0, Math.floor(k.dist / tr.len));
     if (lap > k.lap) {
       k.lap = lap;

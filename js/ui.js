@@ -385,6 +385,7 @@ export function createUI(root, handlers) {
       '<div class="speed-card glass-hud">' +
         '<div class="spd"><span class="spd-v">0</span><span class="spd-u">km/h</span></div>' +
         '<div class="chg"><i class="chg-fill"></i></div>' +
+        '<div class="steer" aria-hidden="true"><i class="steer-mid"></i><i class="steer-dot"></i></div>' +
       '</div>' +
     '</div>' +
     '<div class="item" role="button" aria-label="Use item" data-item="">' +
@@ -1234,6 +1235,7 @@ export function createUI(root, handlers) {
   const hudEl = scr.hud;
   const deltaEl = $(hudEl, '.hud-delta');
   const chgFill = $(hudEl, '.chg-fill');
+  const steerDot = $(hudEl, '.steer-dot');
   const itemEl = $(hudEl, '.item');
   const badgeEl = $(hudEl, '.item-badge');
   const wrongEl = $(hudEl, '.pill-wrong');
@@ -1342,6 +1344,14 @@ export function createUI(root, handlers) {
     v = h.tier | 0;
     if (v < 0) v = 0; else if (v > 3) v = 3;
     if (v !== hc.tier) { hc.tier = v; hudEl.setAttribute('data-tier', '' + v); }
+
+    // steering input indicator (tilt mode): dot slides across a thin track, -1..1
+    v = isNum(h.steer) ? Math.round(Math.max(-1, Math.min(1, h.steer)) * 50) : 0;
+    if (v !== hc.steer) {
+      hc.steer = v;
+      steerDot.style.transform = 'translateX(' + v + '%)';
+      steerDot.classList.toggle('full', v <= -48 || v >= 48);
+    }
 
     v = !!h.boosting;
     if (v !== hc.boosting) { hc.boosting = v; hudEl.classList.toggle('boost', v); }
