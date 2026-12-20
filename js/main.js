@@ -1,11 +1,11 @@
 // VOLTLINE — game flow: modes (race / time trial / grand prix / online), records, ghost, results.
-import { TRACKS, buildTrack } from './track.js?v=8';
-import { createRace, C, COLORS, AI_NAMES, CRAFTS } from './sim.js?v=8';
-import { createRenderer } from './render.js?v=8';
-import { createInput } from './input.js?v=8';
-import { createUI } from './ui.js?v=8';
-import { audio } from './audio.js?v=8';
-import { createNet } from './net.js?v=8';
+import { TRACKS, THEMES, buildTrack, makeDef, generateDef, strokeToDef, encodeDef, decodeDef, hashStr } from './track.js?v=9';
+import { createRace, C, COLORS, AI_NAMES, CRAFTS } from './sim.js?v=9';
+import { createRenderer } from './render.js?v=9';
+import { createInput } from './input.js?v=9';
+import { createUI } from './ui.js?v=9';
+import { audio } from './audio.js?v=9';
+import { createNet } from './net.js?v=9';
 
 const GRID = 6;
 const GP_POINTS = [10, 8, 6, 4, 2, 1];
@@ -34,15 +34,51 @@ const store = {
 };
 let records = store.get('voltline.records', {});
 function rec(name) { return records[name] || (records[name] = { lap: null, race: {} }); }
-// records + ghosts are kept separately for mirror runs
-const recName = (def, m) => def.name + (m ? ' · MIRROR' : '');
+// records + ghosts are kept separately for mirror runs; custom/daily courses are keyed by their shape
+const defKey = def => def.daily ? 'DAILY ' + def.daily : def.custom ? 'C' + hashStr(JSON.stringify(def.pts) + '|' + def.hills) : def.name;
+const recName = (def, m) => defKey(def) + (m ? ' · MIRROR' : '');
 const curRec = () => rec(recName(track.def, track.mirror));
+
+// ---------- courses: built-in + user-made (Course Studio / shared links) ----------
+let customs = store.get('voltline.courses', []).map(c => { const d = c && decodeDef(c.code); if (d) d.id = c.id; return d; }).filter(Boolean);
+const courseList = () => TRACKS.concat(customs);
+function saveCustoms() { store.set('voltline.courses', customs.map(d => ({ id: d.id, code: encodeDef(d) }))); }
+// compact, network/launch-safe description of a non-built-in course
+const compactDef = def => ({ name: def.name, theme: def.theme, hills: def.hills, pts: def.pts.map(p => [Math.round(p[0] * def.scale), Math.round(p[1] * def.scale)]), custom: !!def.custom, daily: def.daily || null });
+const fromCompact = c => Object.assign(makeDef({ name: c.name, theme: c.theme, hills: c.hills, pts: c.pts, custom: true }), { daily: c.daily || null, custom: !c.daily });
+
+// ---------- daily challenge: one generated course + fixed craft per calendar day ----------
+function todayStr() { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+function dailyInfo() {
+  const date = todayStr();
+  const def = generateDef('daily:' + date, { name: 'DAILY ' + date.slice(5).replace('-', '/') });
+  def.daily = date; def.custom = false;
+  def.sub = THEMES[def.theme].jp + ' / デイリー';
+  const craft = CRAFTS[hashStr(date) % CRAFTS.length];
+  return { date, def, craft };
+}
+let daily = null;
+function refreshDaily() {
+  if (!daily || daily.date !== todayStr()) {
+    daily = dailyInfo();
+    const t = buildTrack(daily.def, false);
+    daily.points = [];
+    for (let j = 0; j < t.n; j += 4) daily.points.push({ x: t.px[j], z: t.pz[j] });
+  }
+  const r = records[recName(daily.def, false)];
+  if (ui.setDaily) ui.setDaily({ dateLabel: daily.date.replace(/-/g, '/'), name: daily.def.name, sub: daily.def.sub, colA: daily.def.colA, colB: daily.def.colB, points: daily.points, craftName: daily.craft.name, bestMs: r && r.race[3] || null });
+}
 function saveRecords() { store.set('voltline.records', records); }
 const ghostKey = (name, laps) => 'voltline.ghost.' + name + '.' + laps;
 
 // ---------- UI ----------
 const ui = createUI(root, {
-  onPlay(m) { prepControls(); if (m === 'gp') startGP(); else startSolo(m === 'trial' ? 'trial' : 'race'); },
+  onPlay(m) {
+    prepControls();
+    if (m === 'gp') startGP();
+    else if (m === 'daily') startDaily();
+    else startSolo(m === 'trial' ? 'trial' : m === 'ko' ? 'ko' : 'race');
+  },
   async onHost() {
     prepControls();
     ui.show('loading');
@@ -59,7 +95,7 @@ const ui = createUI(root, {
     if (!net.isHost) return;
     const r = net.players.map(p => ({ id: p.id, name: p.name, color: p.color || COLORS[p.slot % COLORS.length], craft: p.craft || 'arc', ai: false }));
     fillAI(r);
-    const msg = { t: trackIndex, m: mirror, r, laps: settings.laps, diff: settings.difficulty };
+    const msg = { t: trackIndex, m: mirror, r, laps: settings.laps, diff: settings.difficulty, def: track.def.custom ? compactDef(track.def) : null };
     net.setLocked(true);
     net.sendEvent('start', msg);
     startOnline(msg);
@@ -92,7 +128,108 @@ const ui = createUI(root, {
     infoCache = null; refreshTracks();
     if (online) { broadcastInfo(); showLobby(); }
   },
+  // ---- Course Studio ----
+  onStudioOpen() { openStudio(null); },
+  onStudioEdit(i) { const d = courseList()[i]; if (d && d.custom) openStudio(d); },
+  onStudioStroke(points, size) {
+    const r = strokeToDef(points, { name: studio.name, theme: studio.theme, hills: studio.hills });
+    studio.def = r.def || null; studio.ok = !!r.ok; studio.msg = r.msg;
+    audio.sfx(r.ok ? 'studio_ok' : 'studio_bad');
+    pushStudio();
+  },
+  onStudioRandom() {
+    const d = generateDef('studio:' + Date.now() + ':' + Math.random(), { theme: studio.theme, hills: studio.hills, name: studio.name });
+    studio.def = makeDef({ name: studio.name, theme: studio.theme, hills: studio.hills, pts: d.pts.map(p => [p[0] * d.scale, p[1] * d.scale]), custom: true });
+    studio.ok = true; studio.msg = 'Generated — ready to race / 生成しました';
+    audio.sfx('studio_ok');
+    pushStudio();
+  },
+  onStudioParam(p) {
+    if (!studio || !p) return;
+    if (typeof p.name === 'string') studio.name = p.name.slice(0, 16) || 'MY COURSE';
+    if (p.theme && THEMES[p.theme]) studio.theme = p.theme;
+    if ([0, 1, 2].includes(p.hills)) studio.hills = p.hills;
+    if (studio.def) studio.def = makeDef({ name: studio.name, theme: studio.theme, hills: studio.hills, pts: studio.def.pts.map(q => [q[0] * studio.def.scale, q[1] * studio.def.scale]), custom: true });
+    pushStudio(p.theme != null || p.hills != null);
+  },
+  onStudioPlay() { if (studio && studio.ok) { prepControls(); testDrive(); } },
+  onStudioSave() {
+    if (!studio || !studio.ok) return;
+    const d = studio.def;
+    d.id = studio.editId || ('c' + Date.now().toString(36));
+    const i = customs.findIndex(c => c.id === d.id);
+    if (i >= 0) customs[i] = d; else customs.push(d);
+    saveCustoms(); studio.editId = d.id;
+    infoCache = null;
+    ui.toast('Saved — find it in the course list / 保存しました', 'good');
+    pushStudio(false);
+  },
+  async onStudioShare() {
+    if (!studio || !studio.ok) return;
+    const url = location.origin + location.pathname + '#c=' + encodeDef(studio.def);
+    try {
+      if (navigator.share && ui.isTouch) await navigator.share({ title: 'VOLTLINE — ' + studio.def.name, url });
+      else { await navigator.clipboard.writeText(url); ui.toast('Link copied / リンクをコピーしました', 'good'); }
+    } catch (e) { /* share sheet dismissed */ }
+  },
+  onStudioDelete() {
+    if (!studio || !studio.editId) return;
+    customs = customs.filter(c => c.id !== studio.editId);
+    saveCustoms(); infoCache = null;
+    closeStudio(0);
+    ui.toast('Deleted / 削除しました', 'info');
+  },
+  onStudioClose() { closeStudio(); },
+  // ---- replay ----
+  onReplay() { startReplay(); },
+  onReplayCam() { if (!rp) return; rp.cam = rp.cam === 'tv' ? 'chase' : 'tv'; if (R.setCamMode) R.setCamMode(rp.cam); },
+  onReplayRestart() { if (rp) { rp.t = 0; if (R.cut) R.cut(); } },
+  onReplayExit() { stopReplay(); },
 });
+
+// ---------- Course Studio ----------
+let studio = null, studioTrack = null;
+function openStudio(def) {
+  if (garageOpen && R.showcase) { R.showcase(null); garageOpen = false; }
+  studio = def
+    ? { name: def.name, theme: def.theme, hills: def.hills, def, ok: true, msg: 'Editing — draw again to reshape / 描き直すと形を変えられます', editId: def.id }
+    : (studio && !studio.editId ? studio : { name: 'MY COURSE', theme: 'candy', hills: 1, def: null, ok: false, msg: '', editId: null });
+  ui.show('studio');
+  pushStudio(true);
+}
+function pushStudio(reloadPreview = true) {
+  const st = studio;
+  let points = null, len = 0;
+  if (st.def) {
+    if (reloadPreview || !studioTrack) studioTrack = buildTrack(st.def, false);
+    points = [];
+    for (let j = 0; j < studioTrack.n; j += 4) points.push({ x: studioTrack.px[j], z: studioTrack.pz[j] });
+    len = studioTrack.len;
+    if (st.ok && reloadPreview && R.previewTrack) R.previewTrack(studioTrack);
+  }
+  ui.setStudio({
+    points, ok: st.ok, msg: st.msg, name: st.name, theme: st.theme, hills: st.hills,
+    colA: THEMES[st.theme].colA, colB: THEMES[st.theme].colB,
+    themes: Object.keys(THEMES).map(id => ({ id, name: THEMES[id].label })),
+    lengthM: Math.round(len), code: st.def && st.ok ? encodeDef(st.def) : '', canSave: st.ok, editing: !!st.editId,
+  });
+}
+function closeStudio(selectIndex) {
+  if (R.previewTrack) R.previewTrack(null);
+  studioTrack = null;
+  const list = courseList();
+  let i = selectIndex != null ? selectIndex : trackIndex;
+  if (studio && studio.editId) { const j = list.findIndex(d => d.id === studio.editId); if (j >= 0) i = j; }
+  studio = null;
+  infoCache = null;
+  setTrack(Math.min(i, list.length - 1));
+  refreshTracks();
+  ui.show('title');
+}
+function testDrive() {
+  play = { kind: 'test', laps: settings.laps };
+  launch({ def: compactDef(studio.def), m: false, r: soloRoster(true), laps: settings.laps, diff: settings.difficulty });
+}
 let garageOpen = false;
 function myProfile() {
   return { craft: ui.getCraft ? ui.getCraft() : 'arc', color: ui.getColor ? ui.getColor() : COLORS[0] };
@@ -119,7 +256,11 @@ const net = createNet({
     else if (type === 'info') {
       if (!net.isHost && data) {
         lobbyLaps = data.laps || 3;
-        if (data.t !== trackIndex || !!data.m !== mirror) { mirror = !!data.m; setTrack(data.t); }
+        if (data.def && data.def.pts) {
+          mirror = !!data.m;
+          const d = fromCompact(data.def);
+          if (!track || defKey(track.def) !== defKey(d) || track.mirror !== mirror) setTrackDef(d);
+        } else if (data.t !== trackIndex || !!data.m !== mirror || (track && track.def !== courseList()[data.t])) { mirror = !!data.m; setTrack(data.t); }
         if (mode === 'menu') showLobby();
       }
     }
@@ -133,7 +274,9 @@ const net = createNet({
 });
 let lobbyLaps = 3;
 
-function broadcastInfo() { if (online && net.isHost) net.sendEvent('info', { t: trackIndex, m: mirror, laps: settings.laps }); }
+function broadcastInfo() {
+  if (online && net.isHost) net.sendEvent('info', { t: trackIndex, m: mirror, laps: settings.laps, def: track && track.def.custom ? compactDef(track.def) : null });
+}
 
 function buzz(p) {
   if (!settings || !settings.haptics || !navigator.vibrate || !ui.isTouch) return;
@@ -207,29 +350,38 @@ function applySettings(s) {
 }
 
 function trackInfos() {
-  return TRACKS.map(def => {
-    const t = def === TRACKS[trackIndex] && track && track.mirror === mirror ? track : buildTrack(def, mirror);
+  const list = courseList();
+  return list.map(def => {
+    const t = def === list[trackIndex] && track && track.def === def && track.mirror === mirror ? track : buildTrack(def, mirror);
     const points = [];
     for (let j = 0; j < t.n; j += 4) points.push({ x: t.px[j], z: t.pz[j] });
     const r = records[recName(def, mirror)];
-    return { name: def.name, sub: def.sub || '', colA: def.colA, colB: def.colB, points, bestMs: r && r.race[settings.laps] || null, bestLapMs: r && r.lap || null };
+    return { name: def.name, sub: def.sub || '', colA: def.colA, colB: def.colB, points, custom: !!def.custom, bestMs: r && r.race[settings.laps] || null, bestLapMs: r && r.lap || null };
   });
 }
 let infoCache = null;
 function refreshTracks() {
-  if (!infoCache) infoCache = trackInfos();
-  else infoCache.forEach((t, i) => { const r = records[recName(TRACKS[i], mirror)]; t.bestMs = r && r.race[settings.laps] || null; t.bestLapMs = r && r.lap || null; });
+  const list = courseList();
+  if (!infoCache || infoCache.length !== list.length) infoCache = trackInfos();
+  else infoCache.forEach((t, i) => { const r = records[recName(list[i], mirror)]; t.bestMs = r && r.race[settings.laps] || null; t.bestLapMs = r && r.lap || null; });
   ui.setTracks(infoCache, trackIndex);
+  refreshDaily();
 }
 
 function setTrack(i) {
-  trackIndex = ((i % TRACKS.length) + TRACKS.length) % TRACKS.length;
-  track = buildTrack(TRACKS[trackIndex], mirror);
+  const list = courseList();
+  trackIndex = ((i % list.length) + list.length) % list.length;
+  setTrackDef(list[trackIndex]);
+  ui.selectTrack(trackIndex);
+}
+// Load any course def (built-in, custom, shared or daily) as the current track.
+function setTrackDef(def) {
+  track = buildTrack(def, mirror);
   if (R) R.loadTrack(track);
+  if (audio.setTheme) audio.setTheme(def.theme);
   const pts = [];
   for (let j = 0; j < track.n; j += 3) pts.push({ x: track.px[j], z: track.pz[j] });
   ui.setMinimap(pts);
-  ui.selectTrack(trackIndex);
 }
 
 function showLobby() {
@@ -249,6 +401,7 @@ function leaveRoom() {
 
 function endRace() {
   clearTimers();
+  if (rp) { rp = null; rpRace = null; if (R && R.setCamMode) R.setCamMode('chase'); }
   releaseWake();
   race = null; mode = 'menu'; paused = false; resultsShown = false; silent = false;
   ghostRun = null; ghostRec = null;
@@ -259,6 +412,9 @@ function endRace() {
 function toMenu() {
   endRace();
   play = null;
+  // after a daily / test-drive / shared online course, put the selected course back behind the menu
+  const list = courseList();
+  if (!track || track.def !== list[trackIndex] || track.mirror !== mirror) setTrack(Math.min(trackIndex, list.length - 1));
   refreshTracks();
   ui.show('title');
   audio.setMusic('menu');
@@ -279,11 +435,19 @@ function soloRoster(withAI) {
 }
 
 function startSolo(kind) {
-  play = { kind, laps: settings.laps, t: trackIndex };
-  launch({ t: trackIndex, m: mirror, r: soloRoster(kind !== 'trial'), laps: settings.laps, diff: settings.difficulty });
+  const laps = kind === 'ko' ? GRID - 1 : settings.laps;   // knockout: one elimination per lap until one is left
+  play = { kind, laps, t: trackIndex };
+  launch({ t: trackIndex, m: mirror, r: soloRoster(kind !== 'trial'), laps, diff: settings.difficulty });
 }
 
-const gpTrack = round => (gp.start + round) % TRACKS.length;
+function startDaily() {
+  refreshDaily();
+  const p = myProfile();
+  play = { kind: 'daily', laps: 3 };
+  launch({ def: compactDef(daily.def), m: false, r: [{ id: 'p0', name: ui.getName(), color: p.color, craft: daily.craft.id, ai: false }], laps: 3, diff: settings.difficulty });
+}
+
+const gpTrack = round => (gp.start + round) % courseList().length;
 function startGP(start) {
   gp = { round: 0, start: start != null ? start : trackIndex, roster: soloRoster(true), totals: {} };
   gp.roster.forEach(e => { gp.totals[e.id] = 0; });
@@ -299,15 +463,23 @@ function startOnline(msg) {
 function restart() {
   if (!play) return;
   if (play.kind === 'gp') launch({ t: trackIndex, m: mirror, r: gp.roster, laps: play.laps, diff: settings.difficulty });
+  else if (play.kind === 'daily') startDaily();
+  else if (play.kind === 'test') testDrive();
   else startSolo(play.kind);
 }
 
 function launch(msg) {
   endRace();
   if (garageOpen && R.showcase) { R.showcase(null); garageOpen = false; }
-  if (msg.t !== trackIndex || !track || !!msg.m !== track.mirror) { mirror = !!msg.m; setTrack(msg.t); }
+  if (R.previewTrack && msg.def) R.previewTrack(null);
+  if (msg.def && msg.def.pts) {
+    mirror = !!msg.m;
+    const d = fromCompact(msg.def);
+    if (!track || defKey(track.def) !== defKey(d) || track.def.theme !== d.theme || track.mirror !== mirror) setTrackDef(d);
+  } else if (msg.t !== trackIndex || !track || !!msg.m !== track.mirror || track.def !== courseList()[msg.t]) { mirror = !!msg.m; setTrack(msg.t); }
   const myId = online ? net.myId : 'p0';
-  const trial = play.kind === 'trial';
+  const trial = play.kind === 'trial' || play.kind === 'daily';
+  replay = { frames: [], acc: 0, n: 0 };
   const roster = msg.r.map(e => ({ id: e.id, name: e.name, color: e.color, craft: e.craft, kind: e.id === myId ? 'local' : e.ai ? 'ai' : 'remote' }));
   race = createRace(track, roster, !online || net.isHost, {
     sfx(name, k) {
@@ -319,7 +491,7 @@ function launch(msg) {
     },
     net(type, data) { if (online) net.sendEvent(type, data); },
     local: onRaceEvent,
-  }, { laps: msg.laps || 3, difficulty: msg.diff || 'normal', items: !trial, startItems: trial ? 3 : 0 });
+  }, { laps: msg.laps || 3, difficulty: msg.diff || 'normal', items: !trial, startItems: trial ? 3 : 0, knockout: play.kind === 'ko' });
   R.setRace(race);
   // ghost
   ghostRun = null; ghostRec = null; ghostPtr = 0; recT = 0;
@@ -339,8 +511,81 @@ function launch(msg) {
   input.calibrate();
   const tn = track.def.name + (track.mirror ? ' · Mirror' : '');
   const label = play.kind === 'gp' ? 'Round ' + (gp.round + 1) + '/' + GP_ROUNDS + ' · ' + tn
-    : play.kind === 'trial' ? 'Time Trial · ' + tn : tn;
+    : play.kind === 'trial' ? 'Time Trial · ' + tn
+    : play.kind === 'ko' ? 'Knockout · last place each lap is out'
+    : play.kind === 'daily' ? 'Daily Challenge · ' + daily.craft.name
+    : play.kind === 'test' ? 'Test Drive · ' + tn : tn;
   later(() => ui.toast(label, 'info'), 300);
+  if (track.ramps.length && !coach.jump && play.kind !== 'online') later(() => ui.toast(ui.isTouch ? 'Jumps ahead: tap Drift in the air for a trick boost' : 'Jumps ahead: press Space in the air for a trick boost', 'info'), 4200);
+}
+
+// ---------- replay: all craft recorded at 15 Hz, played back with broadcast cameras ----------
+const RP_HZ = 15, RP_F = 13;
+let replay = null, rp = null, rpRace = null;
+function recordReplay(dt) {
+  if (!replay || race.state !== 'run' || silent) return;
+  const me = race.local;
+  if (me && (me.finished || me.out) && race.time - (me.finishTime || replay.stopAt || race.time) > 4) return;
+  if (me && me.out && replay.stopAt == null) replay.stopAt = race.time;
+  replay.acc += dt;
+  if (replay.acc < 1 / RP_HZ || replay.frames.length > RP_HZ * 600) return;
+  replay.acc -= 1 / RP_HZ;
+  const ks = race.karts, f = new Float32Array(ks.length * RP_F);
+  for (let i = 0; i < ks.length; i++) {
+    const k = ks[i], o = i * RP_F;
+    f[o] = k.x; f[o + 1] = k.z; f[o + 2] = k.h; f[o + 3] = k.y; f[o + 4] = k.pitch; f[o + 5] = k.speed;
+    f[o + 6] = (k.drifting ? 1 : 0) | (k.boostT > 0 ? 2 : 0) | (k.air ? 4 : 0) | (k.gone ? 8 : 0) | (k.shield > 0 ? 16 : 0) | (k.driftDir > 0 ? 32 : 0) | (k.spinT > 0 ? 64 : 0);
+    f[o + 7] = k.trick; f[o + 8] = k.lean; f[o + 9] = k.yawVis; f[o + 10] = k.tier; f[o + 11] = k.spin; f[o + 12] = k.dist;
+  }
+  replay.frames.push(f);
+}
+function startReplay() {
+  if (!race || !replay || replay.frames.length < RP_HZ * 3) return;
+  const focusIdx = Math.max(0, race.karts.indexOf(race.local));
+  rpRace = {
+    track, laps: race.laps, traps: [], bolts: [], pads: race.pads, state: 'run', time: 0, countT: 0, replay: true,
+    boxes: race.boxes.map(b => ({ x: b.x, z: b.z, y: b.y, t: 0 })),
+    karts: race.karts.map(k => Object.assign({}, k, { finished: false, out: false, gone: false, boostT: 0, item: null, net: null })),
+  };
+  rpRace.local = rpRace.karts[focusIdx];
+  rp = { t: 0, dur: (replay.frames.length - 1) / RP_HZ, cam: 'tv' };
+  mode = 'replay';
+  R.setRace(rpRace);
+  if (R.setCamMode) R.setCamMode('tv');
+  ui.show('replay');
+  audio.sfx('replay');
+  if (audio.duck) audio.duck(0.45, 1.2);
+  audio.setEngine({ active: false, speed01: 0, boost: false, drifting: false, offroad: false });
+}
+function frameReplay(dt) {
+  rp.t += dt;
+  if (rp.t > rp.dur) { rp.t = 0; if (R.cut) R.cut(); }
+  const fi = rp.t * RP_HZ, a = Math.floor(fi), u = fi - a;
+  const A = replay.frames[a], B = replay.frames[Math.min(a + 1, replay.frames.length - 1)];
+  rpRace.time = rp.t;
+  for (let i = 0; i < rpRace.karts.length; i++) {
+    const k = rpRace.karts[i], o = i * RP_F;
+    const lerp = j => A[o + j] + (B[o + j] - A[o + j]) * u;
+    let dh = B[o + 2] - A[o + 2];
+    if (dh > Math.PI) dh -= Math.PI * 2; else if (dh < -Math.PI) dh += Math.PI * 2;
+    k.x = lerp(0); k.z = lerp(1); k.h = A[o + 2] + dh * u; k.y = lerp(3); k.pitch = lerp(4); k.speed = lerp(5);
+    const fl = A[o + 6];
+    k.drifting = !!(fl & 1); k.boostT = (fl & 2) ? 0.2 : 0; k.air = !!(fl & 4); k.gone = !!(fl & 8); k.out = k.gone;
+    k.shield = (fl & 16) ? 1 : 0; k.driftDir = (fl & 32) ? 1 : -1; k.spinT = (fl & 64) ? 0.2 : 0;
+    k.trick = B[o + 7] >= A[o + 7] ? lerp(7) : A[o + 7]; k.lean = lerp(8); k.yawVis = lerp(9); k.tier = A[o + 10]; k.spin = lerp(11);
+    k.charge = k.drifting ? 1 : 0;
+    k.dist = lerp(12); const L = track.len; k.lastS = ((k.dist % L) + L) % L; k.idx = Math.floor(k.lastS / track.step) % track.n;
+  }
+  R.update(rpRace, rpRace.local, dt);
+  if (ui.setReplay) ui.setReplay({ t: rp.t, dur: rp.dur, cam: rp.cam, focusName: rpRace.local.name });
+}
+function stopReplay() {
+  if (mode !== 'replay') return;
+  rp = null; rpRace = null;
+  if (R.setCamMode) R.setCamMode('chase');
+  mode = race ? 'race' : 'menu';
+  if (race) { R.setRace(race); if (lastResults && resultsShown) ui.showResults(lastResults); else ui.show('hud'); }
+  else toMenu();
 }
 
 // ---------- race events ----------
@@ -357,6 +602,23 @@ function onRaceEvent(type, k, d) {
     return;
   }
   if (type === 'storm') { ui.flash('#ffd60a'); R.shake(0.5); if (k && k !== me) ui.toast('Storm — ' + k.name, 'bad'); return; }
+  // events with visuals for every craft
+  if (type === 'land' && R.burst && d > 0.35) R.burst(k, 'land');
+  if (type === 'trick' && R.burst) R.burst(k, 'trick');
+  if (type === 'out') {
+    if (R.burst) R.burst(k, 'out');
+    if (audio.duck) audio.duck(0.5, 1.4);
+    if (k === me) {
+      ui.trick('ELIMINATED', 'bad'); ui.flash('#ff453a'); R.shake(1.2); buzz([80, 60, 120]);
+      later(() => ui.banner('Out — P' + me.pos), 900);
+      audio.setMusic('results');
+      later(() => finishFlow(), 2600);
+    } else if (me && !me.out) {
+      ui.toast(k.name + ' eliminated · ' + d.alive + ' left', 'bad');
+      if (d.alive === 1 && !me.finished) later(() => ui.banner('Last Pilot Standing'), 400);
+    }
+    return;
+  }
   if (k !== me) return;
   if (type === 'lap') {
     const prevBest = curRec().lap;
@@ -368,12 +630,13 @@ function onRaceEvent(type, k, d) {
     const rr = curRec();
     ui.lapSplit(d.lap, Math.round(d.lt * 1000), d.isBest && (rr.lap == null || d.lt * 1000 < rr.lap));
     const prevRace = rr.race[race.laps];
-    const won = play.kind === 'trial' ? (prevRace == null || me.finishTime * 1000 < prevRace) : me.pos === 1;
-    later(() => ui.banner(play.kind === 'trial' ? (won ? 'New Record' : 'Finish') : won ? 'You Win' : 'Finish'), 900);
+    const timed = play.kind === 'trial' || play.kind === 'daily';
+    const won = timed ? (prevRace == null || me.finishTime * 1000 < prevRace) : me.pos === 1;
+    later(() => ui.banner(timed ? (won ? 'New Record' : 'Finish') : won ? (play.kind === 'ko' ? 'Survivor' : 'You Win') : 'Finish'), 900);
     if (won && R.celebrate) later(() => R.celebrate(me.color), 500);
     audio.sfx('finish'); audio.setMusic('results'); buzz(won ? [40, 60, 40, 60, 80] : [30, 40, 30]);
     if (coach.races < 3) { coach.races++; saveCoach(); }
-    later(() => finishFlow(), play.kind === 'trial' ? 2200 : 2800);
+    later(() => finishFlow(), timed ? 2200 : 2800);
   } else if (type === 'hit') { ui.flash(d === 'storm' ? '#ffd60a' : '#ff453a'); R.shake(0.9); buzz(70); }
   else if (type === 'blocked') ui.toast('Shield blocked', 'good');
   else if (type === 'rocket') { ui.toast('Rocket start', 'good'); buzz(30); }
@@ -381,24 +644,31 @@ function onRaceEvent(type, k, d) {
   else if (type === 'overtake') audio.sfx('overtake', { vol: 0.5 });
   else if (type === 'wall') { R.shake(0.35); buzz(15); }
   else if (type === 'respawn') { ui.toast('Back on track', 'info'); buzz(30); }
+  else if (type === 'jump') { buzz(12); if (!coach.jump) { coach.jump = true; saveCoach(); } }
+  else if (type === 'land') { if (d > 0.5) { R.shake(0.25); buzz(18); } }
+  else if (type === 'trick') { ui.trick('TRICK!'); buzz([15, 30, 25]); }
+  else if (type === 'trickFail') { ui.toast('Sloppy landing — finish the roll first', 'bad'); R.shake(0.6); buzz(50); }
 }
 
 // Player finished: store records, fast-forward AI (solo), then show results.
 function finishFlow() {
   if (!race) return;
   const me = race.local;
-  const name = recName(track.def, track.mirror), laps = race.laps;
-  const timeMs = Math.round(me.finishTime * 1000), lapMs = Math.round(me.bestLap * 1000);
-  const r = rec(name);
-  const newRace = r.race[laps] == null || timeMs < r.race[laps];
-  const newLap = r.lap == null || lapMs < r.lap;
-  if (newRace) r.race[laps] = timeMs;
-  if (newLap) r.lap = lapMs;
-  saveRecords();
-  if (play.kind === 'trial' && ghostRec && (newRace || !ghostRun)) {
-    store.set(ghostKey(name, laps), { t: timeMs, f: ghostRec });
+  play.newRecord = false;
+  if (me.finished && play.kind !== 'ko') {   // knockout times aren't comparable to normal races
+    const name = recName(track.def, track.mirror), laps = race.laps;
+    const timeMs = Math.round(me.finishTime * 1000), lapMs = Math.round(me.bestLap * 1000);
+    const r = rec(name);
+    const newRace = r.race[laps] == null || timeMs < r.race[laps];
+    const newLap = r.lap == null || lapMs < r.lap;
+    if (newRace) r.race[laps] = timeMs;
+    if (newLap) r.lap = lapMs;
+    saveRecords();
+    if ((play.kind === 'trial' || play.kind === 'daily') && ghostRec && (newRace || !ghostRun)) {
+      store.set(ghostKey(name, laps), { t: timeMs, f: ghostRec });
+    }
+    play.newRecord = newRace;
   }
-  play.newRecord = newRace;
   if (!online) {
     silent = true;
     let guard = 0;
@@ -428,6 +698,13 @@ function showResults() {
   const tn = track.def.name + (track.mirror ? ' · Mirror' : '');
   if (kind === 'trial') {
     o = { title: 'Time Trial', subtitle: tn + ' · ' + race.laps + ' laps', columns: ['time', 'best'], primaryLabel: 'Retry', secondaryLabel: 'Menu' };
+  } else if (kind === 'daily') {
+    o = { title: 'Daily Challenge', subtitle: daily.date.replace(/-/g, '/') + ' · ' + tn + ' · ' + daily.craft.name, columns: ['time', 'best'], primaryLabel: 'Retry', secondaryLabel: 'Menu' };
+  } else if (kind === 'ko') {
+    const me = race.local;
+    o = { title: me.out ? 'Knocked Out' : 'Knockout', subtitle: tn + ' · ' + (me.out ? 'out on lap ' + me.outLap : 'survived all ' + race.laps + ' laps'), columns: ['time', 'best'], primaryLabel: 'Race Again', secondaryLabel: 'Menu' };
+  } else if (kind === 'test') {
+    o = { title: 'Test Drive', subtitle: tn + ' · ' + race.laps + ' laps', columns: ['time', 'best'], primaryLabel: 'Drive Again', secondaryLabel: 'Back to Studio' };
   } else if (kind === 'gp') {
     const last = gp.round >= GP_ROUNDS - 1;
     o = { title: 'Grand Prix', subtitle: 'Round ' + (gp.round + 1) + ' of ' + GP_ROUNDS + ' · ' + tn, columns: ['time', 'points', 'total'], primaryLabel: last ? 'Final Standings' : 'Next Race', secondaryLabel: 'Quit' };
@@ -438,6 +715,7 @@ function showResults() {
   }
   o.rows = rows;
   o.badge = play.newRecord ? 'New Record' : null;
+  o.replay = !!(replay && replay.frames.length > RP_HZ * 3);
   o.waiting = online && order.some(k => !k.finished && !k.gone);
   lastResults = o;
   ui.showResults(o);
@@ -462,6 +740,7 @@ function resultsAction(primary) {
     else if (!primary) { leaveRoom(); toMenu(); }
     return;
   }
+  if (!primary && kind === 'test' && studio) { endRace(); play = null; openStudio(studio.editId ? studio.def : null); return; }
   if (!primary) { gp = null; toMenu(); return; }
   if (kind === 'gp') {
     if (play.standings) { startGP(gp.start); return; }
@@ -485,7 +764,7 @@ function ghostAt(t) {
   const u = i - a, p = a * 4, q = p + 4;
   let dh = f[q + 2] - f[p + 2];
   if (dh > Math.PI) dh -= Math.PI * 2; else if (dh < -Math.PI) dh += Math.PI * 2;
-  return { x: f[p] + (f[q] - f[p]) * u, z: f[p + 1] + (f[q + 1] - f[p + 1]) * u, h: f[p + 2] + dh * u };
+  return { x: f[p] + (f[q] - f[p]) * u, z: f[p + 1] + (f[q + 1] - f[p + 1]) * u, h: f[p + 2] + dh * u, d: f[p + 3] + (f[q + 3] - f[p + 3]) * u };
 }
 
 function frameRace(dt, forced) {
@@ -495,6 +774,7 @@ function frameRace(dt, forced) {
     if (!calibrated && race.countT < 1.2) { calibrated = true; input.calibrate(); }
     race.step(dt, inp);
     if (!race) return;
+    recordReplay(dt);
     if (online) {
       sendT += dt;
       if (sendT > 1 / 15) { sendT = 0; net.sendState(race.snapshot()); }
@@ -512,7 +792,7 @@ function frameRace(dt, forced) {
   let gpos = null;
   if (ghostRun) {
     gpos = race.state === 'run' ? ghostAt(race.time) : ghostAt(0);
-    R.updateGhost(gpos ? gpos.x : 0, gpos ? gpos.z : 0, gpos ? gpos.h : 0, !!gpos);
+    R.updateGhost(gpos ? gpos.x : 0, gpos ? gpos.z : 0, gpos ? gpos.h : 0, !!gpos, gpos ? track.yAt(gpos.d) : 0);
   }
   if (!me) return;
   if (me.rollT > 0) { rollTick -= dt; if (rollTick <= 0) { rollTick = 0.085; audio.sfx('item_roulette'); } }
@@ -539,8 +819,15 @@ function frameRace(dt, forced) {
     while (ghostPtr < n - 1 && f[ghostPtr * 4 + 3] < me.dist) ghostPtr++;
     if (ghostPtr < n - 1) delta = Math.round((race.time - ghostPtr / 10) * 1000);
   }
-  hud.mode = play.kind === 'trial' ? 'trial' : play.kind === 'gp' ? 'gp' : 'race';
+  hud.mode = play.kind === 'trial' || play.kind === 'daily' ? 'trial' : play.kind === 'gp' ? 'gp' : play.kind === 'ko' ? 'ko' : 'race';
   hud.mirror = track.mirror;
+  if (race.ko) {
+    hud.alive = total;
+    // in danger: last among the survivors, so you'd be the one knocked out at the line
+    const was = hud.danger;
+    hud.danger = race.state === 'run' && !me.finished && total > 1 && me.pos === total;
+    if (hud.danger && !was && me.lap >= 0) audio.sfx('ko_warn');
+  } else { hud.alive = 0; hud.danger = false; }
   hud.speed = Math.round(Math.abs(me.speed) * C.KMH);
   hud.lap = Math.min(race.laps, me.lap + 1); hud.laps = race.laps;
   hud.pos = me.pos; hud.total = total;
@@ -582,9 +869,10 @@ function frame(t) {
   const raw = (t - last) / 1000;
   const dt = Math.min(0.05, Math.max(0.001, raw));
   last = t;
-  if (mode === 'race') adaptResolution(raw);
+  if (mode === 'race' || mode === 'replay') adaptResolution(raw);
   try {
-    if (mode === 'race' && race) frameRace(dt);
+    if (mode === 'replay' && rp) frameReplay(dt);
+    else if (mode === 'race' && race) frameRace(dt);
     else R.orbit(dt);
     R.render();
   } catch (e) {
@@ -598,9 +886,23 @@ async function boot() {
   R = await createRenderer(canvas, settings.quality);
   if (ui.setCrafts) ui.setCrafts(CRAFTS.map(c => ({ id: c.id, name: c.name, sub: c.sub, stats: c.stats })));
   mirror = ui.getMirror ? !!ui.getMirror() : false;
-  setTrack(0);
+  // shared course link: #c=<code> → add it to "my courses" and select it
+  let start = 0, shared = null;
+  const m = location.hash.match(/[#&]c=([A-Za-z0-9_-]+)/);
+  if (m) {
+    shared = decodeDef(m[1]);
+    if (shared) {
+      const key = defKey(shared);
+      let i = customs.findIndex(d => defKey(d) === key);
+      if (i < 0) { shared.id = 's' + Date.now().toString(36); customs.push(shared); saveCustoms(); i = customs.length - 1; }
+      start = TRACKS.length + i;
+    }
+    try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { /* ignore */ }
+  }
+  setTrack(start);
   refreshTracks();
   ui.show('title');
+  if (m) later(() => ui.toast(shared ? 'Shared course added: ' + shared.name : 'That course link is invalid', shared ? 'good' : 'bad'), 600);
   const unlock = () => { audio.unlock(); if (mode === 'menu') audio.setMusic('menu'); window.removeEventListener('pointerdown', unlock); };
   window.addEventListener('pointerdown', unlock);
   document.addEventListener('visibilitychange', () => {
@@ -609,7 +911,8 @@ async function boot() {
   });
   window.__voltline = { get race() { return race; }, get R() { return R; }, get play() { return play; }, get gp() { return gp; }, ui, net, input, fmt,
     // debug/test hook: advance one game frame with injected input (no rendering)
-    tick(dt, inp) { if (mode === 'race' && race) frameRace(dt, inp); } };
+    tick(dt, inp) { if (mode === 'race' && race) frameRace(dt, inp); },
+    get replay() { return replay; }, get rp() { return rp; }, startReplay, get mode() { return mode; }, get track() { return track; }, get customs() { return customs; } };
   requestAnimationFrame(frame);
 }
 boot().catch(e => { console.error(e); root.insertAdjacentHTML('beforeend', '<p style="color:#fff;padding:20px;font-family:system-ui">Failed to start: ' + String(e && e.message) + '</p>'); });

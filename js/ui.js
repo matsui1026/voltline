@@ -3,8 +3,16 @@
 
 const LS_SETTINGS = 'voltline.settings';
 const LS_NAME = 'voltline.name';
-const SCREENS = ['title', 'join', 'lobby', 'hud', 'results', 'loading'];
-const MODES = ['race', 'trial', 'gp'];
+const SCREENS = ['title', 'join', 'lobby', 'hud', 'results', 'loading', 'studio', 'replay'];
+const MODES = ['race', 'trial', 'gp', 'ko', 'daily'];
+const MODE_TITLES = { race: 'Race', trial: 'Time Trial', gp: 'Grand Prix', ko: 'Knockout', daily: 'Daily Challenge' };
+const MODE_CAP = {
+  race: ['Race rivals over the laps, items on', 'ライバルと周回レース'],
+  trial: ['Solo against the clock and your ghost', 'ゴーストとタイムアタック'],
+  gp: ['4 races from this course, points add up', 'このコースから4レース'],
+  ko: ['Last place each lap is eliminated', '毎周、最下位が脱落'],
+  daily: ["Today's generated course, new every day", '今日だけの自動生成コース']
+};
 const ITEMS = ['surge', 'bolt', 'trap', 'aegis', 'overdrive', 'storm'];
 const ITEM_NAMES = { surge: 'Surge', bolt: 'Bolt', trap: 'Trap', aegis: 'Aegis', overdrive: 'Overdrive', storm: 'Storm' };
 const RESULT_COLS = ['time', 'best', 'points', 'total'];
@@ -49,7 +57,21 @@ const G = {
   drift: ic('<path d="M4.5 18c2.4-6.4 7.6-9.6 14-8.8"/><path d="M15 5.6l3.8 3.6-3.6 3.9"/>', 2.2),
   brake: ic('<rect x="6.5" y="6.5" width="11" height="11" rx="2.6"/>', 2.2),
   accel: ic('<path d="M12 19V5.5"/><path d="M6.5 11 12 5.5l5.5 5.5"/>', 2.2),
-  mirror: ic('<path d="M12 3.5v17" stroke-dasharray="2.2 2.6"/><path d="M8.6 7.5 3.5 16.5h5.1Z"/><path d="M15.4 7.5l5.1 9h-5.1Z"/>', 1.9)
+  mirror: ic('<path d="M12 3.5v17" stroke-dasharray="2.2 2.6"/><path d="M8.6 7.5 3.5 16.5h5.1Z"/><path d="M15.4 7.5l5.1 9h-5.1Z"/>', 1.9),
+  pencil: ic('<path d="M4.5 19.5l1-4.3L15.7 5a2 2 0 0 1 2.8 0l.5.5a2 2 0 0 1 0 2.8L8.8 18.5Z"/><path d="M13.6 7.1l3.3 3.3"/>', 1.9),
+  dice: ic('<rect x="4" y="4" width="16" height="16" rx="4"/>' +
+    '<circle cx="8.8" cy="8.8" r="1.25" fill="currentColor" stroke="none"/><circle cx="15.2" cy="8.8" r="1.25" fill="currentColor" stroke="none"/>' +
+    '<circle cx="12" cy="12" r="1.25" fill="currentColor" stroke="none"/>' +
+    '<circle cx="8.8" cy="15.2" r="1.25" fill="currentColor" stroke="none"/><circle cx="15.2" cy="15.2" r="1.25" fill="currentColor" stroke="none"/>', 1.9),
+  save: ic('<path d="M12 4v10.5"/><path d="M8 10.8l4 4 4-4"/><path d="M5 15.5V18a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-2.5"/>', 1.9),
+  trash: ic('<path d="M4.5 7h15"/><path d="M9.5 7V5.2A1.2 1.2 0 0 1 10.7 4h2.6a1.2 1.2 0 0 1 1.2 1.2V7"/>' +
+    '<path d="M6.5 7l.9 11.4a2 2 0 0 0 2 1.6h5.2a2 2 0 0 0 2-1.6L17.5 7"/>', 1.9),
+  camera: ic('<path d="M4 8.5a2 2 0 0 1 2-2h2l1.5-2h5l1.5 2h2a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2Z"/><circle cx="12" cy="12.6" r="3.3"/>', 1.9),
+  restart: ic('<path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3"/><path d="M4.5 4.5v4.2h4.2"/>', 2),
+  close: ic('<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>', 2.2),
+  replay: ic('<path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3"/><path d="M4.5 4.5v4.2h4.2"/><path d="M10.6 9.4v5.2l4.2-2.6Z" fill="currentColor"/>', 1.9),
+  cal: ic('<rect x="4" y="5.5" width="16" height="14.5" rx="3"/><path d="M4 10h16M8.5 3.5v4M15.5 3.5v4"/>', 2),
+  loop: ic('<path d="M7.2 17.8C4 15.6 3.4 11 6.2 8.1c2.9-2.9 7.8-2.7 10.6.4 2.5 2.7 2.1 6.8-.8 8.9"/><path d="M13.6 15.4l2.5 2.2 2.4-2.4"/>', 1.5)
 };
 
 function itemSvg(name, body) {
@@ -101,6 +123,19 @@ function detectTouch() {
 }
 
 function isNum(v) { return typeof v === 'number' && isFinite(v); }
+function str(v) { return v === null || v === undefined ? '' : String(v); }
+
+// m:ss.t from tenths of a second
+function fmtTenths(v) {
+  v = Math.max(0, Math.floor(v));
+  const m = Math.floor(v / 600);
+  return m + ':' + pad2(Math.floor((v % 600) / 10)) + '.' + (v % 10);
+}
+
+function fmtLen(m) {
+  if (!isNum(m) || m <= 0) return '—';
+  return m >= 1000 ? (m / 1000).toFixed(1) + ' km' : Math.round(m) + ' m';
+}
 
 function clampNum(v, def, lo, hi) {
   const n = Number(v);
@@ -154,7 +189,8 @@ function normTrack(t) {
     colB: cssColor(t.colB, '#bf5af2'),
     points: Array.isArray(t.points) ? t.points : [],
     bestMs: isNum(t.bestMs) ? t.bestMs : null,
-    bestLapMs: isNum(t.bestLapMs) ? t.bestLapMs : null
+    bestLapMs: isNum(t.bestLapMs) ? t.bestLapMs : null,
+    custom: !!t.custom
   };
 }
 
@@ -346,20 +382,31 @@ export function createUI(root, handlers) {
           '<button type="button" class="icon-btn glass b-set" aria-label="Settings" title="Settings">' + G.gear + '</button>' +
         '</div>' +
         craftBtnHTML('glass b-craft', 'Craft', '機体') +
+        '<button type="button" class="craft-btn glass b-studio">' + G.pencil +
+          '<span class="cb-lab">Course Studio<span class="jp">コース作成</span></span><span class="cb-name"></span>' + G.chevR + '</button>' +
       '</section>' +
       '<section class="t-panel glass">' +
-        segHTML('mode', [['race', 'Race', 'レース'], ['trial', 'Time Trial', 'タイムアタック'], ['gp', 'Grand Prix', 'グランプリ']], 'seg-mode') +
+        segHTML('mode', [['race', 'Race', 'レース'], ['trial', 'Trial', 'タイム'], ['gp', 'GP', 'グランプリ'],
+          ['ko', 'KO', 'ノックアウト'], ['daily', 'Daily', 'デイリー']], 'seg-mode') +
         '<div class="trk-slot">' +
           '<div class="trk-card">' +
             '<button type="button" class="chev b-prev" aria-label="Previous course">' + G.chevL + '</button>' +
             '<canvas class="trk-prev" width="96" height="60" data-w="96" data-h="60" aria-hidden="true"></canvas>' +
             '<div class="trk-info">' +
               '<div class="trk-name">—</div>' +
-              '<div class="trk-sub"></div>' +
-              '<div class="trk-gp">4 races from this course<span class="jp">このコースから4レース</span></div>' +
+              '<div class="trk-srow"><span class="tag tag-custom">Custom<span class="jp">自作</span></span><span class="trk-sub"></span></div>' +
               '<div class="trk-best">Best<b class="trk-best-v">—</b></div>' +
             '</div>' +
             '<button type="button" class="chev b-next" aria-label="Next course">' + G.chevR + '</button>' +
+          '</div>' +
+          '<div class="dly-card" aria-label="Daily Challenge">' +
+            '<canvas class="dly-prev" width="96" height="60" data-w="96" data-h="60" aria-hidden="true"></canvas>' +
+            '<div class="dly-info">' +
+              '<div class="dly-h">' + G.cal + '<span>Daily Challenge</span><span class="dly-date"></span></div>' +
+              '<div class="dly-nrow"><span class="dly-name">—</span><span class="dly-sub"></span></div>' +
+              '<div class="dly-craft"></div>' +
+              '<div class="dly-best"></div>' +
+            '</div>' +
           '</div>' +
           '<div class="gp-card">' +
             '<div class="gp-info"><div class="gp-name">Grand Prix</div>' +
@@ -367,9 +414,12 @@ export function createUI(root, handlers) {
             '<div class="gp-dots"></div>' +
           '</div>' +
         '</div>' +
+        '<p class="mode-cap" aria-live="polite"><span class="mc-en"></span><span class="jp mc-jp"></span></p>' +
         '<div class="trk-opts">' +
           '<button type="button" class="chip-tg b-mirror" role="switch" aria-checked="false" aria-label="Mirror">' + G.mirror +
             '<span>Mirror</span><small>ミラー</small><span class="mini-sw" aria-hidden="true"><i></i></span></button>' +
+          '<button type="button" class="chip-tg chip-edit b-edit hide" aria-label="Edit course">' + G.pencil +
+            '<span>Edit</span><small>編集</small></button>' +
         '</div>' +
         '<button type="button" class="btn btn-primary btn-lg b-play" data-autofocus>' + G.play + '<span>Play</span></button>' +
         '<div class="btn-row">' +
@@ -422,7 +472,8 @@ export function createUI(root, handlers) {
     '</div>');
 
   scr.hud = mk('screen s-hud',
-    '<div class="hud-pos glass-hud"><span class="p-num">1</span><span class="p-ord">st</span><span class="p-tot">/6</span></div>' +
+    '<div class="hud-pos glass-hud"><span class="p-num">1</span><span class="p-ord">st</span><span class="p-tot">/6</span>' +
+      '<span class="hud-ko"><span class="ko-l">Alive</span><b class="ko-v">0</b></span></div>' +
     '<div class="hud-delta glass-hud"><span class="d-val">+0.00</span><span class="d-lab">vs Best</span></div>' +
     '<div class="hud-mirror glass-hud">' + G.mirror + '<span>Mirror</span></div>' +
     '<div class="hud-tr">' +
@@ -467,6 +518,7 @@ export function createUI(root, handlers) {
         '<div class="res-btns">' +
           '<button type="button" class="btn btn-primary b-primary" data-autofocus>Continue</button>' +
           '<button type="button" class="btn btn-secondary b-secondary" data-autofocus>Menu</button>' +
+          '<button type="button" class="btn btn-tertiary b-replay hide">' + G.replay + '<span>Replay</span><small>リプレイ</small></button>' +
         '</div>' +
       '</section>' +
       '<section class="res-right">' +
@@ -478,7 +530,53 @@ export function createUI(root, handlers) {
     '<div class="wrap load-wrap"><div class="spinner" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>' +
     '<div class="load-t">Loading</div></div>');
 
-  const fx = mk('fx', '<div class="flash"></div><div class="count"></div>');
+  // Course Studio: drawing stage (left) + glass control panel (right)
+  scr.studio = mk('screen s-studio',
+    '<div class="st-stage">' +
+      '<canvas class="st-cv" aria-label="Course drawing area"></canvas>' +
+      '<div class="st-hint" aria-hidden="true">' + G.loop +
+        '<b>Draw a loop with your finger</b><span>指で一周ぐるっと描いてください</span></div>' +
+      '<button type="button" class="st-back glass-hud" aria-label="Back">' + G.chevL + '<span>Back</span></button>' +
+      '<div class="st-status glass-hud hide" aria-live="polite"><i class="st-sdot"></i><span class="st-msg"></span></div>' +
+    '</div>' +
+    '<aside class="st-panel glass" aria-label="Course Studio">' +
+      '<header class="st-head"><h2>Course Studio<span class="jp">コース作成</span></h2><span class="st-len">—</span></header>' +
+      '<div class="st-body">' +
+        '<label class="name-field st-namef"><span class="nf-lab">Name<span class="jp">名前</span></span>' +
+          '<input class="st-name" type="text" maxlength="16" placeholder="MY COURSE" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="done" aria-label="Course name"></label>' +
+        '<div class="st-sec"><div class="eyebrow">World<span class="jp">ワールド</span></div>' +
+          '<div class="st-themes" role="radiogroup" aria-label="World"></div></div>' +
+        '<div class="st-sec"><div class="eyebrow">Hills<span class="jp">起伏</span></div>' +
+          segHTML('hills', [['0', 'Flat', '平坦'], ['1', 'Rolling', '起伏'], ['2', 'Wild', '激しい']], 'st-hills') + '</div>' +
+        '<div class="btn-row st-tools">' +
+          '<button type="button" class="btn btn-secondary st-random">' + G.dice + '<span class="bl"><span>Random</span><small>ランダム生成</small></span></button>' +
+          '<button type="button" class="btn btn-secondary st-share">' + G.share + '<span class="bl"><span>Share</span><small>共有</small></span></button>' +
+        '</div>' +
+        '<div class="st-code hide"><span class="st-code-l">Code<span class="jp">共有コード</span></span><span class="st-code-v"></span></div>' +
+        '<button type="button" class="btn btn-secondary btn-danger st-delete hide">' + G.trash + '<span>Delete</span><small>削除</small></button>' +
+      '</div>' +
+      '<div class="st-foot">' +
+        '<button type="button" class="btn btn-secondary st-save">' + G.save + '<span class="bl"><span>Save</span><small>保存</small></span></button>' +
+        '<button type="button" class="btn btn-primary st-play">' + G.play + '<span class="bl"><span>Test Drive</span><small>試走</small></span></button>' +
+      '</div>' +
+    '</aside>');
+
+  // Replay: minimal overlay over the 3D view
+  scr.replay = mk('screen s-replay',
+    '<div class="rp-top">' +
+      '<span class="rp-badge glass-hud"><i class="rp-dot"></i>REPLAY</span>' +
+      '<span class="rp-follow glass-hud hide"><span class="rp-fl">Following</span><b class="rp-fn"></b></span>' +
+    '</div>' +
+    '<div class="rp-ctl glass-hud">' +
+      '<div class="rp-prog"><span class="rp-t">0:00.0</span><div class="rp-bar"><i class="rp-fill"></i></div><span class="rp-d">0:00.0</span></div>' +
+      '<div class="rp-btns">' +
+        '<button type="button" class="rp-b rp-cam">' + G.camera + '<span class="bl"><span>Camera</span><small>カメラ</small></span><span class="rp-camv">TV</span></button>' +
+        '<button type="button" class="rp-b rp-restart">' + G.restart + '<span class="bl"><span>Restart</span><small>最初から</small></span></button>' +
+        '<button type="button" class="rp-b rp-exit">' + G.close + '<span class="bl"><span>Exit</span><small>終了</small></span></button>' +
+      '</div>' +
+    '</div>');
+
+  const fx = mk('fx', '<div class="flash"></div><div class="count"></div><div class="trick" aria-live="polite"></div>');
 
   const island = mk('island',
     '<div class="isl-base">' +
@@ -561,6 +659,16 @@ export function createUI(root, handlers) {
     '</div>');
   gEl.setAttribute('aria-hidden', 'true');
 
+  // iOS-style alert (destructive confirmations)
+  const cfEl = mk('layer o-confirm',
+    '<div class="alert glass" role="alertdialog" aria-modal="true">' +
+      '<div class="al-body"><h2 class="al-t"></h2><p class="al-m"></p></div>' +
+      '<div class="al-btns">' +
+        '<button type="button" class="al-b al-cancel" data-autofocus>Cancel</button>' +
+        '<button type="button" class="al-b al-ok"></button>' +
+      '</div>' +
+    '</div>');
+
   // =========================================================================
   // State
   // =========================================================================
@@ -581,6 +689,9 @@ export function createUI(root, handlers) {
   const garage = loadGarage();
   let gOpen = false;
   let mirror = loadMirror();
+  let daily = null;
+  let cfOpen = false;
+  let cfFn = null;
 
   // =========================================================================
   // Focus helpers
@@ -615,6 +726,7 @@ export function createUI(root, handlers) {
     if (screen === current) return;
     const prev = current;
     blurActive();
+    if (cfOpen) closeConfirm(false);
     if (setOpen) openSettings(false);
     if (gOpen) openGarage(false, true);
     for (let i = 0; i < SCREENS.length; i++) {
@@ -624,8 +736,12 @@ export function createUI(root, handlers) {
     current = screen;
     root.scrollTop = 0; root.scrollLeft = 0;
     root.classList.toggle('hud-on', screen === 'hud');
+    root.classList.toggle('studio-on', screen === 'studio');
+    root.classList.toggle('replay-on', screen === 'replay');
     if (prev === 'hud' || screen === 'hud') resetTouch();
     if (screen !== 'hud' && paused) setPaused(false);
+    if (prev === 'studio' || screen === 'studio') studioReset();
+    if (screen === 'replay') replayReset();
     if (screen === 'hud') {
       hintAcc = 0;
       hintLast = 0;
@@ -720,16 +836,36 @@ export function createUI(root, handlers) {
     return v || 'PILOT';
   }
 
-  wireSeg(modeSeg, function (val) {
-    if (MODES.indexOf(val) < 0) return;
-    mode = val;
+  const modeCap = $(scr.title, '.mode-cap');
+  const mcEn = $(scr.title, '.mc-en');
+  const mcJp = $(scr.title, '.mc-jp');
+  (function () {
+    const bs = segButtons(modeSeg);
+    for (let i = 0; i < bs.length; i++) {
+      const t = MODE_TITLES[bs[i].getAttribute('data-val')];
+      if (t) { bs[i].title = t; bs[i].setAttribute('aria-label', t); }
+    }
+  })();
+
+  function applyMode(anim) {
     setSeg(modeSeg, mode);
-    scr.title.classList.toggle('m-gp', mode === 'gp');
+    for (let i = 0; i < MODES.length; i++) scr.title.classList.toggle('m-' + MODES[i], MODES[i] === mode);
+    const cap = MODE_CAP[mode] || ['', ''];
+    mcEn.textContent = cap[0];
+    mcJp.textContent = cap[1];
+    if (anim) restartAnim(modeCap, 'pop');
+    if (mode === 'daily') renderDaily();
+    else renderTrackViews();
+  }
+  wireSeg(modeSeg, function (val) {
+    if (MODES.indexOf(val) < 0 || val === mode) return;
+    mode = val;
+    applyMode(true);
   });
 
   function stepTrack(d) {
     const n = tracks.length;
-    if (n < 2) return;
+    if (n < 2 || mode === 'daily') return;
     // the UI does not assume the change: main calls setTracks/selectTrack back
     call('onTrack', wrapIdx(trackIndex + d, n));
   }
@@ -740,6 +876,62 @@ export function createUI(root, handlers) {
   press($(scr.title, '.b-host'), function () { saveName(); call('onHost'); });
   press($(scr.title, '.b-join'), function () { saveName(); show('join'); });
   press($(scr.title, '.b-set'), function () { openSettings(true); });
+  press($(scr.title, '.b-studio'), function () { saveName(); call('onStudioOpen'); });
+  const trkCard = $(scr.title, '.trk-card');
+  const btnEdit = $(scr.title, '.b-edit');
+  press(btnEdit, function () {
+    const t = tracks[trackIndex];
+    if (t && t.custom) call('onStudioEdit', trackIndex);
+  });
+
+  // Daily card ---------------------------------------------------------------
+  const dlyCanvas = $(scr.title, '.dly-prev');
+  const dlyDate = $(scr.title, '.dly-date');
+  const dlyName = $(scr.title, '.dly-name');
+  const dlySub = $(scr.title, '.dly-sub');
+  const dlyCraft = $(scr.title, '.dly-craft');
+  const dlyBest = $(scr.title, '.dly-best');
+
+  function setDaily(d) {
+    d = d || {};
+    daily = {
+      dateLabel: str(d.dateLabel),
+      name: str(d.name),
+      sub: str(d.sub),
+      colA: cssColor(d.colA, '#ff9f0a'),
+      colB: cssColor(d.colB, '#ff2bd6'),
+      points: Array.isArray(d.points) ? d.points : [],
+      craftName: str(d.craftName),
+      bestMs: isNum(d.bestMs) ? d.bestMs : null
+    };
+    renderDaily();
+  }
+  function renderDaily() {
+    const d = daily;
+    dlyDate.textContent = d ? d.dateLabel : '';
+    dlyName.textContent = d && d.name ? d.name : '—';
+    dlySub.textContent = d ? d.sub : '';
+    dlyCraft.textContent = '';
+    dlyCraft.appendChild(document.createTextNode('Craft: '));
+    const b = document.createElement('b');
+    b.textContent = d && d.craftName ? d.craftName : '—';
+    dlyCraft.appendChild(b);
+    dlyCraft.appendChild(document.createTextNode(' (fixed)'));
+    mkSpan('jp', dlyCraft).textContent = '機体固定';
+    dlyBest.textContent = '';
+    if (d && d.bestMs !== null) {
+      dlyBest.appendChild(document.createTextNode('Best today'));
+      mkSpan('jp', dlyBest).textContent = '本日のベスト';
+      const v = document.createElement('b');
+      v.textContent = fmtTime(d.bestMs);
+      dlyBest.appendChild(v);
+    } else {
+      dlyBest.appendChild(document.createTextNode('No time yet'));
+      mkSpan('jp', dlyBest).textContent = '未記録';
+    }
+    dlyBest.classList.toggle('none', !(d && d.bestMs !== null));
+    drawCourse(dlyCanvas, d);
+  }
 
   // Mirror toggle ------------------------------------------------------------
   const btnMirror = $(scr.title, '.b-mirror');
@@ -979,6 +1171,9 @@ export function createUI(root, handlers) {
     trkBest.textContent = t && t.bestMs !== null ? fmtTime(t.bestMs) : '—';
     btnPrev.disabled = n < 2;
     btnNext.disabled = n < 2;
+    const custom = !!(t && t.custom);
+    trkCard.classList.toggle('custom', custom);
+    btnEdit.classList.toggle('hide', !custom);
 
     lbName.textContent = t && t.name ? t.name : '—';
     lbSub.textContent = t ? t.sub : '';
@@ -1003,7 +1198,7 @@ export function createUI(root, handlers) {
   }
   function redrawPreviews() {
     const t = tracks.length ? tracks[trackIndex] : null;
-    if (current === 'title') drawCourse(trkCanvas, t);
+    if (current === 'title') { drawCourse(trkCanvas, t); drawCourse(dlyCanvas, daily); }
     if (current === 'lobby') drawCourse(lbCanvas, t);
   }
   function setTracks(list, index) {
@@ -1023,6 +1218,7 @@ export function createUI(root, handlers) {
     resizeRaf = requestAnimationFrame(function () {
       resizeRaf = 0;
       redrawPreviews();
+      if (current === 'studio') studioRender();
     });
   });
 
@@ -1038,6 +1234,7 @@ export function createUI(root, handlers) {
   const rBody = $(scr.results, '.r-body');
   const btnPrimary = $(scr.results, '.b-primary');
   const btnSecondary = $(scr.results, '.b-secondary');
+  const btnReplay = $(scr.results, '.b-replay');
   let resCols = null;
   let rowEls = [];
 
@@ -1143,6 +1340,7 @@ export function createUI(root, handlers) {
       btnSecondary.classList.remove('hide');
     }
     resCard.classList.toggle('waiting', waiting);
+    btnReplay.classList.toggle('hide', !data.replay);
 
     if (fresh) {
       show('results');
@@ -1153,6 +1351,7 @@ export function createUI(root, handlers) {
   }
   press(btnPrimary, function () { call('onPrimary'); });
   press(btnSecondary, function () { call('onSecondary'); }, 'ui_back');
+  press(btnReplay, function () { call('onReplay'); });
 
   // =========================================================================
   // Settings sheet
@@ -1560,6 +1759,8 @@ export function createUI(root, handlers) {
   const tBadge = textNode(badgeEl, '×2');
   const tLap = textNode($(island, '.isl-lapv'), '1/3');
   const tTime = textNode($(island, '.isl-time'), '0:00.000');
+  const koEl = $(hudEl, '.hud-ko');
+  const tAlive = textNode($(hudEl, '.ko-v'), '0');
 
   let hintAcc = 0;
   let hintLast = 0;
@@ -1570,15 +1771,28 @@ export function createUI(root, handlers) {
     mode: '', speed: -1, lap: -1, laps: -1, pos: -1, total: -1, time: -1,
     fin: false, frozen: 0, delta: undefined,
     item: '', rolling: false, ready: false, cap: '', cnt: -1,
-    charge: -1, tier: -1, boosting: false, wrongWay: false, slip: false, shield: false, mirror: false
+    charge: -1, tier: -1, boosting: false, wrongWay: false, slip: false, shield: false, mirror: false,
+    steer: undefined, alive: -1, danger: false
   };
 
   function setHud(h) {
     if (!h) return;
     let v;
 
-    const m = h.mode === 'trial' ? 'trial' : (h.mode === 'gp' ? 'gp' : 'race');
-    if (m !== hc.mode) { hc.mode = m; hudEl.classList.toggle('m-trial', m === 'trial'); }
+    // 'daily' with no rivals (total <= 1) reads like a time trial
+    const m = h.mode === 'trial' || (h.mode === 'daily' && (h.total | 0) <= 1) ? 'trial'
+      : (h.mode === 'gp' || h.mode === 'ko' || h.mode === 'daily' ? h.mode : 'race');
+    if (m !== hc.mode) {
+      hc.mode = m;
+      hudEl.classList.toggle('m-trial', m === 'trial');
+      hudEl.classList.toggle('m-ko', m === 'ko');
+    }
+    if (m === 'ko') {
+      v = Math.max(0, h.alive | 0);
+      if (v !== hc.alive) { hc.alive = v; tAlive.nodeValue = '' + v; }
+      v = !!h.danger;
+      if (v !== hc.danger) { hc.danger = v; koEl.classList.toggle('danger', v); }
+    }
 
     v = Math.abs(h.speed | 0);
     if (v !== hc.speed) { hc.speed = v; tSpeed.nodeValue = '' + v; }
@@ -2046,14 +2260,582 @@ export function createUI(root, handlers) {
     flashTimer = setTimeout(function () { flashEl.classList.remove('show'); }, 450);
   }
 
+  // air-trick / knockout pop text
+  const trickEl = $(fx, '.trick');
+  let trickTimer = 0;
+  function trick(label, kind) {
+    const s = str(label);
+    clearTimeout(trickTimer);
+    if (!s) { trickEl.classList.remove('show'); return; }
+    if (trickEl.textContent !== s) trickEl.textContent = s;
+    trickEl.classList.toggle('bad', kind === 'bad');
+    restartAnim(trickEl, 'show');
+    trickTimer = setTimeout(function () { trickEl.classList.remove('show'); }, 950);
+  }
+
+  // =========================================================================
+  // Confirm alert
+  // =========================================================================
+  const cfTitle = $(cfEl, '.al-t');
+  const cfMsg = $(cfEl, '.al-m');
+  const cfOk = $(cfEl, '.al-ok');
+  let cfReturn = null;
+
+  function openConfirm(o, fn) {
+    o = o || {};
+    cfTitle.textContent = str(o.title);
+    if (o.titleJp) mkSpan('jp', cfTitle).textContent = str(o.titleJp);
+    cfMsg.textContent = str(o.msg);
+    if (o.msgJp) mkSpan('jp', cfMsg).textContent = str(o.msgJp);
+    cfMsg.classList.toggle('hide', !o.msg && !o.msgJp);
+    cfOk.textContent = str(o.ok) || 'OK';
+    cfOk.classList.toggle('destructive', !!o.destructive);
+    cfFn = typeof fn === 'function' ? fn : null;
+    const a = document.activeElement;
+    cfReturn = a && a !== document.body && root.contains(a) ? a : null;
+    cfOpen = true;
+    cfEl.classList.add('on');
+    focusDefault(cfEl);
+  }
+  function closeConfirm(run) {
+    if (!cfOpen) return;
+    cfOpen = false;
+    cfEl.classList.remove('on');
+    const f = cfFn;
+    cfFn = null;
+    blurActive();
+    if (!isTouch && cfReturn && isShown(cfReturn) && !cfReturn.disabled) focusEl(cfReturn);
+    cfReturn = null;
+    if (run && f) f();
+  }
+  press($(cfEl, '.al-cancel'), function () { closeConfirm(false); }, 'ui_back');
+  press(cfOk, function () { closeConfirm(true); });
+
+  // =========================================================================
+  // Course Studio
+  // =========================================================================
+  const stEl = scr.studio;
+  const stStage = $(stEl, '.st-stage');
+  const stCv = $(stEl, '.st-cv');
+  const stCtx = stCv.getContext('2d');
+  const stHint = $(stEl, '.st-hint');
+  const stStatus = $(stEl, '.st-status');
+  const stMsg = $(stEl, '.st-msg');
+  const stLen = $(stEl, '.st-len');
+  const stName = $(stEl, '.st-name');
+  const stThemes = $(stEl, '.st-themes');
+  const stHills = $(stEl, '.st-hills');
+  const stCode = $(stEl, '.st-code');
+  const stCodeV = $(stEl, '.st-code-v');
+  const stDelete = $(stEl, '.st-delete');
+  const stSave = $(stEl, '.st-save');
+  const stPlay = $(stEl, '.st-play');
+  const stShare = $(stEl, '.st-share');
+  const stBody = $(stEl, '.st-body');
+
+  const studio = {
+    points: null, ok: false, msg: '', name: '', theme: null, hills: 0, themes: [],
+    lengthM: 0, code: '', canSave: false, editing: false, colA: '', colB: ''
+  };
+  let stRawPts = null;  // last points array reference received from main
+  let stThemeKey = '';
+  let stDraw = null;    // stroke in progress: { id, rc, pts }
+  let stLast = null;    // released stroke not (yet) accepted as a course
+  let stRaf = 0;
+  let stMsgKey = '';
+  const stDim = { w: 0, h: 0, dpr: 1 };
+
+  function studioReset() {
+    if (stDraw) {
+      try { if (stCv.hasPointerCapture(stDraw.id)) stCv.releasePointerCapture(stDraw.id); } catch (err) { /* ignore */ }
+    }
+    stDraw = null;
+    stLast = null;
+    stStage.classList.remove('drawing');
+    if (current === 'studio') {
+      stBody.scrollTop = 0;
+      studioQueue();
+    }
+  }
+
+  function setStudio(s) {
+    s = s || {};
+    if (s.points !== undefined) {
+      const pts = [];
+      if (Array.isArray(s.points)) {
+        for (let i = 0; i < s.points.length; i++) {
+          const p = s.points[i];
+          if (p && isNum(p.x) && isNum(p.z)) pts.push(p);
+        }
+      }
+      if (s.points !== stRawPts) stLast = null;
+      stRawPts = s.points;
+      studio.points = pts.length >= 3 ? pts : null;
+    }
+    if (s.ok !== undefined) {
+      studio.ok = !!s.ok;
+      if (studio.ok) stLast = null;
+    }
+    if (s.msg !== undefined) studio.msg = str(s.msg);
+    if (s.name !== undefined) studio.name = str(s.name).slice(0, 16);
+    if (s.theme !== undefined) studio.theme = s.theme;
+    if (s.hills !== undefined) studio.hills = Math.round(clampNum(s.hills, 0, 0, 2));
+    if (s.themes !== undefined) {
+      const list = [];
+      if (Array.isArray(s.themes)) {
+        for (let i = 0; i < s.themes.length; i++) {
+          const t = s.themes[i];
+          if (!t || t.id === null || t.id === undefined) continue;
+          list.push({ id: t.id, name: str(t.name) || String(t.id), colA: cssColor(t.colA, ''), colB: cssColor(t.colB, '') });
+        }
+      }
+      studio.themes = list;
+    }
+    if (s.lengthM !== undefined) studio.lengthM = isNum(s.lengthM) ? s.lengthM : 0;
+    if (s.code !== undefined) studio.code = str(s.code);
+    if (s.canSave !== undefined) studio.canSave = !!s.canSave;
+    if (s.editing !== undefined) studio.editing = !!s.editing;
+    if (s.colA !== undefined) studio.colA = cssColor(s.colA, '');
+    if (s.colB !== undefined) studio.colB = cssColor(s.colB, '');
+    renderStudioPanel();
+    studioQueue();
+  }
+
+  function curTheme() {
+    for (let i = 0; i < studio.themes.length; i++) {
+      if (String(studio.themes[i].id) === String(studio.theme)) return studio.themes[i];
+    }
+    return null;
+  }
+
+  function renderStudioPanel() {
+    const st = studio;
+    if (document.activeElement !== stName && stName.value !== st.name) stName.value = st.name;
+
+    const key = st.themes.map(function (t) { return String(t.id) + '\u0001' + t.name + '\u0001' + t.colA + t.colB; }).join('\u0002');
+    if (key !== stThemeKey) {
+      stThemeKey = key;
+      stThemes.textContent = '';
+      for (let i = 0; i < st.themes.length; i++) {
+        const t = st.themes[i];
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'st-chip';
+        b.setAttribute('role', 'radio');
+        b.setAttribute('aria-checked', 'false');
+        b.setAttribute('data-i', '' + i);
+        if (t.colA) {
+          const dot = document.createElement('i');
+          dot.style.background = 'linear-gradient(135deg, ' + t.colA + ', ' + (t.colB || t.colA) + ')';
+          b.appendChild(dot);
+        }
+        mkSpan('st-chip-l', b).textContent = t.name;
+        stThemes.appendChild(b);
+      }
+    }
+    const chips = stThemes.children;
+    for (let i = 0; i < chips.length; i++) {
+      const t = st.themes[i];
+      const on = !!t && String(t.id) === String(st.theme);
+      chips[i].classList.toggle('on', on);
+      chips[i].setAttribute('aria-checked', on ? 'true' : 'false');
+    }
+
+    setSeg(stHills, String(st.hills));
+    stLen.textContent = fmtLen(st.lengthM);
+
+    stMsg.textContent = st.msg;
+    stStatus.classList.toggle('hide', !st.msg);
+    stStatus.classList.toggle('ok', st.ok);
+    stStatus.classList.toggle('bad', !st.ok);
+    const mk2 = (st.ok ? '1' : '0') + st.msg;
+    if (st.msg && mk2 !== stMsgKey) restartAnim(stStatus, 'pop');
+    stMsgKey = mk2;
+
+    stPlay.disabled = !st.ok;
+    stSave.disabled = !st.canSave;
+    stShare.disabled = !(st.ok || st.code);
+    stCode.classList.toggle('hide', !st.code);
+    stCodeV.textContent = st.code;
+    stDelete.classList.toggle('hide', !st.editing);
+    stHint.classList.toggle('show', !st.points && !stDraw && !stLast);
+  }
+
+  // canvas ------------------------------------------------------------------
+  function studioQueue() {
+    if (stRaf) return;
+    stRaf = requestAnimationFrame(function () {
+      stRaf = 0;
+      studioRender();
+    });
+  }
+
+  function studioRender() {
+    stHint.classList.toggle('show', !studio.points && !stDraw && !stLast);
+    if (current !== 'studio' || !stCtx) return;
+    const w = stCv.clientWidth;
+    const h = stCv.clientHeight;
+    if (!w || !h) return;
+    const dpr = Math.min(Math.max(window.devicePixelRatio || 1, 1), 2.5);
+    const pw = Math.max(1, Math.round(w * dpr));
+    const ph = Math.max(1, Math.round(h * dpr));
+    if (stCv.width !== pw) stCv.width = pw;
+    if (stCv.height !== ph) stCv.height = ph;
+    stDim.w = w; stDim.h = h; stDim.dpr = dpr;
+    const g = stCtx;
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.clearRect(0, 0, pw, ph);
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    stGrid(g, w, h);
+    if (studio.points) stRoad(g, w, h, studio.points, studio.ok && !stLast && !stDraw);
+    if (stLast) stStroke(g, stLast, false);
+    if (stDraw) stStroke(g, stDraw.pts, true);
+  }
+
+  function stGrid(g, w, h) {
+    const step = 28;
+    const cx = w / 2, cy = h / 2;
+    g.lineWidth = 1;
+    g.beginPath();
+    for (let x = cx % step; x <= w; x += step) { const X = Math.round(x) + 0.5; g.moveTo(X, 0); g.lineTo(X, h); }
+    for (let y = cy % step; y <= h; y += step) { const Y = Math.round(y) + 0.5; g.moveTo(0, Y); g.lineTo(w, Y); }
+    g.strokeStyle = 'rgba(255, 255, 255, 0.04)';
+    g.stroke();
+    const big = step * 4;
+    g.beginPath();
+    for (let x = cx % big; x <= w; x += big) { const X = Math.round(x) + 0.5; g.moveTo(X, 0); g.lineTo(X, h); }
+    for (let y = cy % big; y <= h; y += big) { const Y = Math.round(y) + 0.5; g.moveTo(0, Y); g.lineTo(w, Y); }
+    g.strokeStyle = 'rgba(255, 255, 255, 0.075)';
+    g.stroke();
+  }
+
+  function stRoad(g, w, h, pts, solid) {
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i];
+      if (p.x < minX) minX = p.x;
+      if (p.x > maxX) maxX = p.x;
+      if (p.z < minZ) minZ = p.z;
+      if (p.z > maxZ) maxZ = p.z;
+    }
+    // keep clear of the Back button (top) and status pill (bottom)
+    let padX = 34, padT = 62, padB = 54;
+    if (w - padX * 2 < 60) padX = 10;
+    if (h - padT - padB < 60) { padT = 12; padB = 12; }
+    const bw = w - padX * 2;
+    const bh = h - padT - padB;
+    const sw = Math.max(maxX - minX, 1e-6);
+    const sd = Math.max(maxZ - minZ, 1e-6);
+    const k = Math.min(bw / sw, bh / sd);
+    const ox = padX + (bw - sw * k) / 2 - minX * k;
+    const oy = padT + (bh - sd * k) / 2 - minZ * k;
+    const sp = [];
+    for (let i = 0; i < pts.length; i++) sp.push({ x: pts[i].x * k + ox, y: pts[i].z * k + oy });
+    const n = sp.length;
+    const rw = Math.max(9, Math.min(24, Math.min(w, h) * 0.05));
+
+    g.lineJoin = 'round';
+    g.lineCap = 'round';
+    g.beginPath();
+    for (let i = 0; i < n; i++) { if (i === 0) g.moveTo(sp[i].x, sp[i].y); else g.lineTo(sp[i].x, sp[i].y); }
+    g.closePath();
+    g.globalAlpha = solid ? 1 : 0.45;
+    g.strokeStyle = 'rgba(0, 0, 0, 0.55)';
+    g.lineWidth = rw + 10;
+    g.stroke();
+    g.strokeStyle = 'rgba(255, 255, 255, 0.24)';
+    g.lineWidth = rw + 4;
+    g.stroke();
+    const th = curTheme();
+    const ca = studio.colA || (th && th.colA) || '#0a84ff';
+    const cb = studio.colB || (th && th.colB) || '#bf5af2';
+    let stroke = ca;
+    try {
+      const grad = g.createLinearGradient(ox + minX * k, oy + minZ * k, ox + maxX * k, oy + maxZ * k);
+      grad.addColorStop(0, ca);
+      grad.addColorStop(1, cb);
+      stroke = grad;
+    } catch (e) { /* keep flat colour */ }
+    g.strokeStyle = stroke;
+    g.lineWidth = rw;
+    g.stroke();
+    g.setLineDash([6, 9]);
+    g.strokeStyle = 'rgba(255, 255, 255, 0.5)';
+    g.lineWidth = 1.5;
+    g.stroke();
+    g.setLineDash([]);
+
+    // start / finish: chequered bar across the road at points[0]
+    const p0 = sp[0];
+    let tx = sp[1 % n].x - sp[n - 1].x;
+    let ty = sp[1 % n].y - sp[n - 1].y;
+    let tl = Math.sqrt(tx * tx + ty * ty) || 1;
+    tx /= tl; ty /= tl;
+    const bar = rw + 8;
+    const c = bar / 4;
+    g.save();
+    g.translate(p0.x, p0.y);
+    g.rotate(Math.atan2(ty, tx));
+    g.fillStyle = 'rgba(0, 0, 0, 0.6)';
+    g.fillRect(-c - 1.5, -bar / 2 - 1.5, c * 2 + 3, bar + 3);
+    for (let i = 0; i < 4; i++) {
+      for (let j = 0; j < 2; j++) {
+        g.fillStyle = (i + j) % 2 ? '#111114' : '#ffffff';
+        g.fillRect(-c + j * c, -bar / 2 + i * c, c, c);
+      }
+    }
+    g.restore();
+
+    // direction arrow a short way past the start
+    let dist = 0;
+    const want = Math.max(36, rw * 3);
+    let a = 1;
+    for (; a < n - 1; a++) {
+      dist += Math.hypot(sp[a].x - sp[a - 1].x, sp[a].y - sp[a - 1].y);
+      if (dist >= want) break;
+    }
+    a = Math.min(a, n - 1);
+    const pa = sp[a];
+    tx = sp[(a + 1) % n].x - sp[a - 1].x;
+    ty = sp[(a + 1) % n].y - sp[a - 1].y;
+    tl = Math.sqrt(tx * tx + ty * ty) || 1;
+    tx /= tl; ty /= tl;
+    const s = Math.max(6, rw * 0.55);
+    g.save();
+    g.translate(pa.x, pa.y);
+    g.rotate(Math.atan2(ty, tx));
+    g.beginPath();
+    g.moveTo(s, 0);
+    g.lineTo(-s * 0.75, -s * 0.8);
+    g.lineTo(-s * 0.3, 0);
+    g.lineTo(-s * 0.75, s * 0.8);
+    g.closePath();
+    g.fillStyle = '#ffffff';
+    g.strokeStyle = 'rgba(0, 0, 0, 0.55)';
+    g.lineWidth = 1.5;
+    g.stroke();
+    g.fill();
+    g.restore();
+    g.globalAlpha = 1;
+  }
+
+  function stStroke(g, pts, live) {
+    if (!pts.length) return;
+    g.lineJoin = 'round';
+    g.lineCap = 'round';
+    const p0 = pts[0];
+    if (live) {
+      // target ring at the start so the player knows where to close the loop
+      const last = pts[pts.length - 1];
+      const near = pts.length > 12 && Math.hypot(last.x - p0.x, last.y - p0.y) < 30;
+      g.beginPath();
+      g.arc(p0.x, p0.y, 16, 0, TAU);
+      g.fillStyle = near ? 'rgba(48, 209, 88, 0.28)' : 'rgba(255, 255, 255, 0.08)';
+      g.fill();
+      g.lineWidth = 2;
+      g.strokeStyle = near ? '#30d158' : 'rgba(255, 255, 255, 0.45)';
+      g.stroke();
+    }
+    g.beginPath();
+    g.moveTo(p0.x, p0.y);
+    for (let i = 1; i < pts.length; i++) g.lineTo(pts[i].x, pts[i].y);
+    if (pts.length === 1) g.lineTo(p0.x + 0.01, p0.y);
+    if (live) {
+      g.save();
+      if (settings.quality !== 'low') {
+        g.shadowColor = 'rgba(100, 210, 255, 0.85)';
+        g.shadowBlur = 14;
+      }
+      g.strokeStyle = '#64d2ff';
+      g.lineWidth = 8;
+      g.stroke();
+      g.restore();
+      g.strokeStyle = '#ffffff';
+      g.lineWidth = 2.6;
+      g.stroke();
+    } else {
+      g.setLineDash([10, 8]);
+      g.strokeStyle = 'rgba(255, 159, 10, 0.9)';
+      g.lineWidth = 5;
+      g.stroke();
+      g.setLineDash([]);
+    }
+  }
+
+  // drawing input (mouse / touch / pen, first pointer only)
+  function stAdd(e) {
+    const d = stDraw;
+    const x = Math.max(0, Math.min(d.rc.width, e.clientX - d.rc.left));
+    const y = Math.max(0, Math.min(d.rc.height, e.clientY - d.rc.top));
+    const pts = d.pts;
+    const last = pts[pts.length - 1];
+    if (last) {
+      const dx = x - last.x, dy = y - last.y;
+      if (dx * dx + dy * dy < 4) return;
+    }
+    if (pts.length >= 5000) return;
+    pts.push({ x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10 });
+  }
+  stCv.addEventListener('pointerdown', function (e) {
+    if (current !== 'studio' || stDraw || cfOpen) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    e.preventDefault();
+    blurActive();
+    const rc = stCv.getBoundingClientRect();
+    stDraw = { id: e.pointerId, rc: rc, pts: [] };
+    stLast = null;
+    stAdd(e);
+    try { stCv.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+    stStage.classList.add('drawing');
+    stHint.classList.remove('show');
+    studioQueue();
+  });
+  stCv.addEventListener('pointermove', function (e) {
+    if (!stDraw || e.pointerId !== stDraw.id) return;
+    let list = null;
+    try { list = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : null; } catch (err) { list = null; }
+    if (list && list.length) {
+      for (let i = 0; i < list.length; i++) stAdd(list[i]);
+    } else {
+      stAdd(e);
+    }
+    studioQueue();
+  });
+  function stEnd(e) {
+    if (!stDraw || e.pointerId !== stDraw.id) return;
+    const d = stDraw;
+    const done = e.type === 'pointerup';
+    if (done) stAdd(e);
+    stDraw = null;
+    try { if (stCv.hasPointerCapture(e.pointerId)) stCv.releasePointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+    stStage.classList.remove('drawing');
+    if (done && d.pts.length >= 2) {
+      stLast = d.pts;
+      studioQueue();
+      call('onStudioStroke', d.pts.slice(), { w: Math.round(d.rc.width), h: Math.round(d.rc.height) });
+    } else {
+      studioQueue();
+    }
+  }
+  stCv.addEventListener('pointerup', stEnd);
+  stCv.addEventListener('pointercancel', stEnd);
+  stCv.addEventListener('lostpointercapture', stEnd);
+  stCv.addEventListener('touchstart', stop, np);
+  stCv.addEventListener('touchmove', stop, np);
+
+  // panel controls
+  stName.addEventListener('input', function () {
+    const v = stName.value.slice(0, 16);
+    if (v === studio.name) return;
+    studio.name = v;
+    call('onStudioParam', { name: v });
+  });
+  guardKeys(stName, function () { stName.blur(); });
+  stThemes.addEventListener('click', function (e) {
+    const t = e.target;
+    const b = t && t.closest ? t.closest('.st-chip') : null;
+    if (!b || !stThemes.contains(b)) return;
+    const th = studio.themes[Number(b.getAttribute('data-i'))];
+    if (!th) return;
+    snd('ui_move');
+    if (String(th.id) === String(studio.theme)) return;
+    studio.theme = th.id;
+    renderStudioPanel();
+    studioQueue();
+    call('onStudioParam', { theme: th.id });
+  });
+  wireSeg(stHills, function (val) {
+    const v = Math.round(clampNum(val, 0, 0, 2));
+    if (v === studio.hills) return;
+    studio.hills = v;
+    setSeg(stHills, String(v));
+    call('onStudioParam', { hills: v });
+  });
+  press($(stEl, '.st-back'), function () { call('onStudioClose'); }, 'ui_back');
+  press($(stEl, '.st-random'), function () { call('onStudioRandom'); });
+  press(stPlay, function () { if (studio.ok) call('onStudioPlay'); });
+  press(stSave, function () { if (studio.canSave) call('onStudioSave'); });
+  press(stShare, function () { call('onStudioShare'); });
+  press(stDelete, function () {
+    openConfirm({
+      title: 'Delete this course?', titleJp: 'このコースを削除しますか？',
+      msg: 'This can’t be undone.', msgJp: '元に戻せません',
+      ok: 'Delete', destructive: true
+    }, function () { call('onStudioDelete'); });
+  });
+
+  // =========================================================================
+  // Replay overlay
+  // =========================================================================
+  const rpEl = scr.replay;
+  const rpFill = $(rpEl, '.rp-fill');
+  const rpCamV = $(rpEl, '.rp-camv');
+  const rpFollow = $(rpEl, '.rp-follow');
+  const tRpT = textNode($(rpEl, '.rp-t'), '0:00.0');
+  const tRpD = textNode($(rpEl, '.rp-d'), '0:00.0');
+  const tRpFn = textNode($(rpEl, '.rp-fn'), '');
+  const rpc = { p: -1, t: -1, d: -1, cam: '', fn: null };
+  let rpHidden = false;
+  let rpTap = null;
+
+  function replayReset() {
+    rpc.p = -1; rpc.t = -1; rpc.d = -1; rpc.cam = ''; rpc.fn = null;
+    rpHidden = false;
+    rpTap = null;
+    rpEl.classList.remove('rp-hide');
+  }
+  function setReplay(o) {
+    if (!o) return;
+    const dur = isNum(o.dur) && o.dur > 0 ? o.dur : 0;
+    let t = isNum(o.t) ? Math.max(0, o.t) : 0;
+    if (dur > 0 && t > dur) t = dur;
+    // seconds expected; a duration over 1000 is taken as milliseconds
+    const unit = dur > 1000 ? 0.001 : 1;
+    let v = dur > 0 ? Math.round(t / dur * 1000) : 0;
+    if (v !== rpc.p) { rpc.p = v; rpFill.style.transform = 'scaleX(' + (v / 1000) + ')'; }
+    v = Math.floor(t * unit * 10);
+    if (v !== rpc.t) { rpc.t = v; tRpT.nodeValue = fmtTenths(v); }
+    v = Math.floor(dur * unit * 10);
+    if (v !== rpc.d) { rpc.d = v; tRpD.nodeValue = fmtTenths(v); }
+    const cam = o.cam === 'chase' ? 'chase' : 'tv';
+    if (cam !== rpc.cam) { rpc.cam = cam; rpCamV.textContent = cam === 'tv' ? 'TV' : 'Chase'; }
+    const fn = str(o.focusName);
+    if (fn !== rpc.fn) {
+      rpc.fn = fn;
+      tRpFn.nodeValue = fn;
+      rpFollow.classList.toggle('hide', !fn);
+    }
+  }
+  function replayToggle() {
+    rpHidden = !rpHidden;
+    rpEl.classList.toggle('rp-hide', rpHidden);
+    if (rpHidden) blurActive();
+  }
+  rpEl.addEventListener('pointerdown', function (e) {
+    const t = e.target;
+    if (t && t.closest && t.closest('.rp-ctl')) return;
+    rpTap = { id: e.pointerId, x: e.clientX, y: e.clientY };
+  });
+  rpEl.addEventListener('pointerup', function (e) {
+    if (!rpTap || rpTap.id !== e.pointerId) return;
+    const moved = Math.abs(e.clientX - rpTap.x) + Math.abs(e.clientY - rpTap.y);
+    rpTap = null;
+    if (moved <= 14) replayToggle();
+  });
+  rpEl.addEventListener('pointercancel', function () { rpTap = null; });
+  press($(rpEl, '.rp-cam'), function () { call('onReplayCam'); }, 'ui_move');
+  press($(rpEl, '.rp-restart'), function () { call('onReplayRestart'); });
+  press($(rpEl, '.rp-exit'), function () { call('onReplayExit'); }, 'ui_back');
+
   // =========================================================================
   // Keyboard navigation for menus
   // =========================================================================
   function menuScope() {
+    if (cfOpen) return cfEl;
     if (setOpen) return setEl;
     if (gOpen) return gEl;
     if (paused) return pauseEl;
-    if (!current || current === 'hud' || current === 'loading') return null;
+    if (!current || current === 'hud' || current === 'loading' || current === 'replay') return null;
     return scr[current];
   }
   function focusables(scope) {
@@ -2086,6 +2868,13 @@ export function createUI(root, handlers) {
     const isText = (tag === 'INPUT' && !isRange) || tag === 'TEXTAREA';
 
     if (key === 'Escape' || key === 'Esc') {
+      if (cfOpen) {
+        e.preventDefault();
+        e.stopPropagation();
+        snd('ui_back');
+        closeConfirm(false);
+        return;
+      }
       if (setOpen) {
         e.preventDefault();
         e.stopPropagation();
@@ -2105,6 +2894,24 @@ export function createUI(root, handlers) {
         e.stopPropagation();
         snd('ui_back');
         show('title');
+        return;
+      }
+      if (current === 'studio' && !paused) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (isText) {
+          try { tgt.blur(); } catch (err) { /* ignore */ }
+          return;
+        }
+        snd('ui_back');
+        call('onStudioClose');
+        return;
+      }
+      if (current === 'replay' && !paused) {
+        e.preventDefault();
+        e.stopPropagation();
+        snd('ui_back');
+        call('onReplayExit');
         return;
       }
       if (isText) {
@@ -2135,7 +2942,7 @@ export function createUI(root, handlers) {
       }
       if (!setOpen && !paused) {
         const inRow = a && a.closest ? a.closest('.btn-row, .name-row, .trk-opts, .craft-btn') : null;
-        if (current === 'title' && !inRow) {
+        if (current === 'title' && !inRow && mode !== 'daily') {
           if (tracks.length > 1) { snd('ui_move'); stepTrack(d); }
           return;
         }
@@ -2151,7 +2958,9 @@ export function createUI(root, handlers) {
   // =========================================================================
   // Init
   // =========================================================================
-  setSeg(modeSeg, mode);
+  applyMode(false);
+  renderDaily();
+  renderStudioPanel();
   renderSettings();
   applyQuality();
   setControlMode(settings.control, settings.autoAccel);
@@ -2188,6 +2997,10 @@ export function createUI(root, handlers) {
     getColor: function () { return garage.color; },
     getMirror: function () { return mirror; },
     openGarage: function (on) { openGarage(on === undefined ? true : !!on); },
+    setDaily: setDaily,
+    setStudio: setStudio,
+    setReplay: setReplay,
+    trick: trick,
     touch: touch,
     isTouch: isTouch
   };

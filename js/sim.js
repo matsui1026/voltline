@@ -1,10 +1,13 @@
 // Race simulation: craft physics, drift boosts, items, AI, and network state hooks.
-import { wrapAngle } from './track.js?v=8';
+import { wrapAngle } from './track.js?v=9';
 
 export const C = {
   MAX: 43, ACC: 24, BRAKE: 55, TURN: 1.5, KMH: 6,
   TIER: [0.6, 1.4, 2.4], TIER_BOOST: [0, 0.7, 1.3, 2.2],
   RADIUS: 1.5,
+  G: 30,          // arcade gravity (m/s²) — short, snappy jumps
+  SLOPE: 8.5,     // how much hills speed you up / slow you down
+  TRICK_T: 0.42,  // seconds for a full trick roll in the air
 };
 export const COLORS = ['#22e6ff', '#ff2bd6', '#ffc531', '#7cff4f', '#ff6a3d', '#a78bfa'];
 // Selectable craft. stats are the 1–5 bars shown in the garage; the multipliers are what the physics uses.
@@ -53,6 +56,7 @@ export function createRace(track, roster, authority, hooks, opts) {
     track, laps: opts.laps || def.laps, karts: [], traps: [], bolts: [], time: 0, countT: 3.8, state: 'count',
     boxes: opts.items === false ? [] : track.boxes.map(b => ({ x: b.x, z: b.z, t: 0 })),
     pads: track.pads, lastCount: 4, uid: 0, local: null,
+    ko: !!opts.knockout, koCount: {}, outCount: 0,
   };
   const diff = DIFF[opts.difficulty] != null ? DIFF[opts.difficulty] : DIFF.normal;
 
@@ -72,6 +76,8 @@ export function createRace(track, roster, authority, hooks, opts) {
       finished: false, finishTime: null, gone: false,
       topMul: 1, turnMul: 1, aiLat: 0, aiT: 0, aiItemT: 0, aiBase: 1,
       net: null, yawVis: 0, lean: 0,
+      y: g.y || 0, vy: 0, air: false, airT: 0, trick: 0, trickDone: false, pitch: 0, prevDrift: false, aiTrick: false,
+      out: false, outLap: 0,
     };
     track.locate(k.x, k.z, -1, loc);
     k.idx = loc.i; k.lat = loc.lat; k.lastS = loc.s;
@@ -121,7 +127,7 @@ export function createRace(track, roster, authority, hooks, opts) {
       net('bolt', { id: b.id, o: b.o, s: +b.s.toFixed(1), lat: +b.lat.toFixed(1) });
       sfx('bolt_fire', k);
     } else if (it === 'trap') {
-      const t = { id: k.id + ':' + (race.uid++), o: k.id, age: 0, x: k.x - Math.sin(k.h) * 3.5, z: k.z - Math.cos(k.h) * 3.5 };
+      const t = { id: k.id + ':' + (race.uid++), o: k.id, age: 0, x: k.x - Math.sin(k.h) * 3.5, z: k.z - Math.cos(k.h) * 3.5, y: track.yAt(k.lastS - 3.5) };
       race.traps.push(t);
       net('trap', { id: t.id, o: t.o, x: +t.x.toFixed(1), z: +t.z.toFixed(1) });
       sfx('trap_drop', k);
@@ -202,7 +208,8 @@ export function createRace(track, roster, authority, hooks, opts) {
     else if (k.offroad) top *= 0.55;
     if (k.stormT > 0) top *= 0.6;
     if (k.slip) top *= 1.09;
-    if (inp.brake) k.speed = Math.max(-14, k.speed - C.BRAKE * dt * (k.speed > 0 ? 1 : 0.35));
+    if (k.air) k.speed -= k.speed * 0.04 * dt;            // no traction in the air: just coast
+    else if (inp.brake) k.speed = Math.max(-14, k.speed - C.BRAKE * dt * (k.speed > 0 ? 1 : 0.35));
     else if (inp.accel) {
       if (k.speed < top) k.speed += acc * (1 - k.speed / top) * dt + (k.speed < 0 ? 40 * dt : 0);
       else k.speed -= (k.speed - top) * Math.min(1, dt * (k.offroad ? 3.5 : 1.6));
@@ -212,7 +219,7 @@ export function createRace(track, roster, authority, hooks, opts) {
     const sp01 = k.speed / C.MAX;
     if (!inp.drift) k.driftLock = false;
     if (!k.drifting) {
-      if (inp.drift && !k.driftLock && Math.abs(k.steer) > 0.3 && sp01 > 0.45 && k.spinT <= 0) {
+      if (inp.drift && !k.driftLock && !k.air && Math.abs(k.steer) > 0.3 && sp01 > 0.45 && k.spinT <= 0) {
         k.drifting = true; k.driftDir = Math.sign(k.steer); k.charge = 0; k.tier = 0; k.hop = 1;
         sfx('drift_start', k);
       }
@@ -221,7 +228,7 @@ export function createRace(track, roster, authority, hooks, opts) {
       if (inp.drift) k.driftLock = true;
       k.drifting = false; k.charge = 0; k.tier = 0;
     } else {
-      k.charge += dt * (1 + 0.55 * k.steer * k.driftDir) * (k.offroad ? 0.3 : 1) * k.cs.charge;
+      k.charge += dt * (1 + 0.55 * k.steer * k.driftDir) * (k.offroad ? 0.3 : 1) * k.cs.charge * (k.air ? 0 : 1);
       const t = k.charge > C.TIER[2] ? 3 : k.charge > C.TIER[1] ? 2 : k.charge > C.TIER[0] ? 1 : 0;
       if (t > k.tier) { k.tier = t; sfx('drift_tier' + t, k); }
     }
@@ -238,8 +245,9 @@ export function createRace(track, roster, authority, hooks, opts) {
     const arc = k.driftDir * gripMax * Math.max(0, sd >= 0 ? 0.38 + 0.67 * sd : 0.38 + 0.38 * sd);
     let turn = grip + (arc - grip) * k.driftAmt;
     turn *= clamp(k.speed / 10, -1, 1);
+    if (k.air) turn *= 0.45;
     k.h = wrapAngle(k.h - turn * dt);
-    if (k.speed > 0) k.speed -= Math.abs(k.steer) * clamp(sp01, 0, 1) * 7 * (1 - k.driftAmt) * dt;
+    if (k.speed > 0 && !k.air) k.speed -= Math.abs(k.steer) * clamp(sp01, 0, 1) * 7 * (1 - k.driftAmt) * dt;
 
     // move (+ outward slide while drifting)
     const sh = Math.sin(k.h), ch = Math.cos(k.h);
@@ -251,7 +259,7 @@ export function createRace(track, roster, authority, hooks, opts) {
 
     // craft-to-craft bumps
     for (const o of race.karts) {
-      if (o === k || o.gone) continue;
+      if (o === k || o.gone || Math.abs(k.y - o.y) > 2.5) continue;   // flying over someone is not a bump
       const dx = k.x - o.x, dz = k.z - o.z, d2 = dx * dx + dz * dz, R = C.RADIUS * 2;
       if (d2 < R * R && d2 > 1e-4) {
         // heavier craft get shoved less and lose less speed (w = 1 for equal weights)
@@ -283,6 +291,7 @@ export function createRace(track, roster, authority, hooks, opts) {
     if (ds < -tr.len / 2) ds += tr.len; else if (ds > tr.len / 2) ds -= tr.len;
     k.lastS = loc.s; k.dist += ds;
     k.wrongWay = k.speed > 6 && Math.cos(k.h - tr.heading[k.idx]) < -0.25;
+    stepVertical(k, inp, dt);
 
     // stuck recovery: nosed into a wall at ~0 speed (steering needs speed, so this can trap a craft)
     if (race.state === 'run' && k.spinT <= 0 && inp.accel && Math.abs(k.speed) < 3) k.stuckT += dt;
@@ -291,6 +300,7 @@ export function createRace(track, roster, authority, hooks, opts) {
       const i = k.idx;
       k.x = tr.px[i]; k.z = tr.pz[i]; k.h = tr.heading[i]; k.lat = 0;
       k.speed = 12; k.drifting = false; k.driftAmt = 0; k.charge = 0; k.tier = 0;
+      k.y = tr.y[i]; k.vy = 0; k.air = false; k.trick = 0;
       k.inv = Math.max(k.inv, 1.5); k.stuckT = 0; k.yawVis = 0;
       localEv('respawn', k);
     }
@@ -307,16 +317,17 @@ export function createRace(track, roster, authority, hooks, opts) {
         net('finish', { k: k.id, t: Math.round(race.time * 1000), b: Math.round(k.bestLap * 1000) });
         localEv('finish', k, { lap, lt, isBest });
       } else if (!k.finished) localEv('lap', k, { lap, lt, isBest });
+      if (race.ko) koLap(k, lap);
     }
 
     // boost pads, item boxes, traps
     for (const p of race.pads) {
       const dx = k.x - p.x, dz = k.z - p.z;
-      if (dx * dx + dz * dz < 12 && k.padCd <= 0) { k.padCd = 1; boost(k, 1.0); }
+      if (dx * dx + dz * dz < 12 && k.padCd <= 0 && !k.air) { k.padCd = 1; boost(k, 1.0); }
     }
     if (!k.item && k.rollT <= 0 && !k.finished) {
       for (const b of race.boxes) {
-        if (b.t > 0) continue;
+        if (b.t > 0 || Math.abs(k.y - (b.y || 0)) > 3) continue;
         const dx = k.x - b.x, dz = k.z - b.z;
         if (dx * dx + dz * dz < 8.5) { b.t = 5; k.rollT = 1.3; sfx('item_pick', k); break; }
       }
@@ -348,6 +359,62 @@ export function createRace(track, roster, authority, hooks, opts) {
     k.lean += ((k.driftDir * 0.28 * da + k.steer * 0.22 * (1 - da)) * clamp(sp01, 0, 1) - k.lean) * Math.min(1, dt * 7);
   }
 
+  // Height: follow the road; leave it when the road falls away faster than gravity (ramp lips);
+  // in the air a fresh Drift press starts a trick roll — land it complete for a boost, land mid-roll and you wobble.
+  function stepVertical(k, inp, dt) {
+    const tr = track;
+    const ry = tr.yAt(k.lastS);
+    const fwd = Math.cos(k.h - tr.heading[k.idx]);
+    const rs = tr.slopeAt(k.lastS) * fwd;
+    const vRoad = k.speed * rs;
+    const press = !!inp.drift && !k.prevDrift;
+    k.prevDrift = !!inp.drift;
+    if (!k.air) {
+      // k.vy = the vertical speed we actually had following the road last step (not a smoothed slope,
+      // which would flatten a ramp lip). If the road now falls away below our ballistic path, we fly.
+      const yb = k.y + k.vy * dt - 0.5 * C.G * dt * dt;
+      if (yb > ry + 0.05 && k.speed > 12 && k.vy > 2) {
+        k.air = true; k.airT = 0; k.trick = 0; k.trickDone = false;
+        k.vy = Math.min(k.vy, 16);
+        k.aiTrick = k.ai && (2 * k.vy / C.G) > 0.55 && Math.random() < 0.65;
+        sfx('jump', k); localEv('jump', k);
+      } else {
+        k.vy = clamp((ry - k.y) / Math.max(dt, 1e-3), -30, 30);
+        k.y = ry;
+        if (k.speed > 0) k.speed -= C.SLOPE * rs * dt;     // downhill pulls, uphill drags
+      }
+    }
+    if (k.air) {
+      k.airT += dt;
+      k.vy -= C.G * dt;
+      k.y += k.vy * dt;
+      const wantTrick = k.ai ? (k.aiTrick && k.airT > 0.06) : press;
+      if (wantTrick && k.trick === 0 && !k.trickDone && k.spinT <= 0) {
+        k.trick = 0.001; k.driftLock = true;
+        if (k.drifting) { k.drifting = false; k.charge = 0; k.tier = 0; }
+        sfx('trick', k);
+      }
+      if (k.trick > 0) {
+        k.trick += dt / C.TRICK_T;
+        if (k.trick >= 1) { k.trick = 0; k.trickDone = true; }
+      }
+      if (k.y <= ry) {
+        const airT = k.airT;
+        k.y = ry; k.air = false; k.vy = Math.max(0, vRoad);
+        if (k.trick > 0) {           // botched: still rolling when you touched down
+          k.trick = 0; k.speed *= 0.72; k.spinT = Math.max(k.spinT, 0.35);
+          sfx('land', k); localEv('trickFail', k);
+        } else if (k.trickDone) {
+          boost(k, 0.9); sfx('trick_land', k); localEv('trick', k);
+        } else { sfx('land', k); }
+        k.trickDone = false;
+        localEv('land', k, airT);
+      }
+    }
+    const pt = k.air ? Math.atan2(k.vy, Math.max(8, k.speed)) * 0.7 : Math.atan(rs);
+    k.pitch += (pt - k.pitch) * Math.min(1, dt * (k.air ? 4 : 10));
+  }
+
   function stepRemote(k, dt) {
     const n = k.net;
     if (!n) return;
@@ -362,6 +429,10 @@ export function createRace(track, roster, authority, hooks, opts) {
     k.lean += ((k.drifting ? k.driftDir * 0.3 : 0) - k.lean) * Math.min(1, dt * 8);
     track.locate(k.x, k.z, k.idx, loc);
     k.idx = loc.i; k.lat = loc.lat; k.lastS = loc.s;
+    const ty = n.y != null ? n.y : track.yAt(loc.s);
+    k.y += (ty - k.y) * a;
+    const rs = track.slopeAt(loc.s) * Math.cos(k.h - track.heading[k.idx]);
+    k.pitch += ((k.air ? 0.15 : Math.atan(rs)) - k.pitch) * Math.min(1, dt * 6);
   }
 
   function stepBolts(dt) {
@@ -395,12 +466,29 @@ export function createRace(track, roster, authority, hooks, opts) {
     }
   }
 
+  // Knockout: once everyone but one has completed lap L, that last craft is eliminated.
+  function koLap(k, lap) {
+    race.koCount[lap] = (race.koCount[lap] || 0) + 1;
+    const alive = race.karts.filter(o => !o.gone);
+    if (alive.length > 1 && race.koCount[lap] >= alive.length - 1) {
+      let v = null;
+      for (const o of alive) if (o.lap < lap && (!v || o.dist < v.dist)) v = o;
+      if (v) {
+        v.out = true; v.gone = true; v.outLap = lap; v.outOrder = ++race.outCount;
+        v.speed = 0; v.item = null; v.drifting = false; v.boostT = 0;
+        sfx('eliminated', v);
+        localEv('out', v, { lap, alive: alive.length - 1 });
+      }
+    }
+  }
+
   function rank() {
     const a = race.karts.filter(k => !k.gone).sort((p, q) => {
       if (p.finished && q.finished) return p.finishTime - q.finishTime;
       if (p.finished !== q.finished) return p.finished ? -1 : 1;
       return q.dist - p.dist;
     });
+    if (race.ko) for (const k of race.karts.filter(o => o.out).sort((p, q) => q.outOrder - p.outOrder)) a.push(k);
     a.forEach((k, i) => { k.pos = i + 1; });
     return a;
   }
@@ -441,8 +529,8 @@ export function createRace(track, roster, authority, hooks, opts) {
     for (const k of race.karts) {
       if (!k.owned) continue;
       const f = (k.drifting ? 1 : 0) | (k.boostT > 0 ? 2 : 0) | (k.spinT > 0 ? 4 : 0) | (k.shield > 0 ? 8 : 0)
-        | (k.stormT > 0 ? 32 : 0) | (k.driftDir > 0 ? 64 : 0) | (k.tier << 8);
-      out.push([k.id, +k.x.toFixed(2), +k.z.toFixed(2), +k.h.toFixed(3), +k.speed.toFixed(1), f, +k.dist.toFixed(1)]);
+        | (k.air ? 16 : 0) | (k.stormT > 0 ? 32 : 0) | (k.driftDir > 0 ? 64 : 0) | (k.tier << 8);
+      out.push([k.id, +k.x.toFixed(2), +k.z.toFixed(2), +k.h.toFixed(3), +k.speed.toFixed(1), f, +k.dist.toFixed(1), +k.y.toFixed(2), +k.trick.toFixed(2)]);
     }
     return out;
   };
@@ -453,8 +541,10 @@ export function createRace(track, roster, authority, hooks, opts) {
       const k = byId(e[0]);
       if (!k || k.owned) continue;
       if (!k.net) { k.x = e[1]; k.z = e[2]; k.h = e[3]; track.locate(k.x, k.z, -1, loc); k.idx = loc.i; }
-      k.net = { x: e[1], z: e[2], h: e[3], sp: e[4] };
+      k.net = { x: e[1], z: e[2], h: e[3], sp: e[4], y: typeof e[7] === 'number' ? e[7] : null };
+      k.trick = typeof e[8] === 'number' ? e[8] : 0;
       const f = e[5];
+      k.air = !!(f & 16);
       k.drifting = !!(f & 1); k.boostT = (f & 2) ? 0.2 : 0; k.spinT = (f & 4) ? 0.2 : 0;
       k.shield = (f & 8) ? 1 : 0; k.stormT = (f & 32) ? 0.2 : 0; k.driftDir = (f & 64) ? 1 : -1; k.tier = (f >> 8) & 3;
       k.dist = e[6];
@@ -465,7 +555,7 @@ export function createRace(track, roster, authority, hooks, opts) {
     if (!d) d = {};
     if (type === 'bolt') race.bolts.push({ id: d.id, o: d.o, s: d.s, lat: d.lat, life: 4, owned: false, x: 0, z: 0, h: 0 });
     else if (type === 'boltEnd') { const i = race.bolts.findIndex(b => b.id === d.id); if (i >= 0) race.bolts.splice(i, 1); }
-    else if (type === 'trap') race.traps.push({ id: d.id, o: d.o, x: d.x, z: d.z, age: 0 });
+    else if (type === 'trap') { track.locate(d.x, d.z, -1, loc); race.traps.push({ id: d.id, o: d.o, x: d.x, z: d.z, y: track.yAt(loc.s), age: 0 }); }
     else if (type === 'trapGone') { const i = race.traps.findIndex(t => t.id === d.id); if (i >= 0) race.traps.splice(i, 1); }
     else if (type === 'hit') { const k = byId(d.t); if (k && k.owned) hitKart(k, 'bolt'); }
     else if (type === 'storm') applyStorm(d.o, d.d);

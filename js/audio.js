@@ -1,6 +1,10 @@
 // VOLTLINE audio engine — everything synthesized with Web Audio, no assets.
 // Public API: audio.unlock / setMusic / setEngine / sfx / setVolumes / setMuted
+//             audio.setTheme(theme) / audio.duck(amount, seconds)
 // Every public method is a safe no-op before unlock() and never throws.
+// Themes: city | desert | ice | void | coast | grove | storm | candy | reef
+// (unknown -> city). Race / final / results music takes the world's flavour;
+// menu stays neutral. Theme changes land on the next bar.
 
 const MAX_SFX_VOICES = 24;
 const MAX_MUSIC_VOICES = 30;
@@ -26,6 +30,13 @@ let eng = null;         // engine node graph
 let engLastT = -1;
 let engSilent = true;
 let lastRoulette = 0;
+let lastDraw = 0;
+
+let duckNode = null;    // global music duck (replays, eliminations)
+let duckLevel = 1;
+let duckEnd = 0;
+
+let curTheme = 'city';  // requested world theme (may be set before unlock)
 
 /* ------------------------------------------------------------------ utils */
 
@@ -103,25 +114,30 @@ function initContext() {
   mb.gain.value = vol.music;
   sb.gain.value = vol.sfx;
   eb.gain.value = 0.55;
-  mb.connect(m);
+  const dn = c.createGain();
+  dn.gain.value = 1;
+  mb.connect(dn);
+  dn.connect(m);
   sb.connect(m);
   eb.connect(sb);
   m.connect(cp);
   cp.connect(c.destination);
 
   ctx = c; noiseBuf = buf; master = m; comp = cp; musicBus = mb; sfxBus = sb; engineBus = eb;
+  duckNode = dn;
   return true;
 }
 
 /* ------------------------------------------------------- one-shot voices */
 
 // kind: 'm' (music) or 's' (sfx)
-function track1(src, kind, extra) {
+function track1(src, kind, extra, extra2) {
   live[kind]++;
   src.onended = function () {
     live[kind]--;
     if (live[kind] < 0) live[kind] = 0;
     try { if (extra) extra.disconnect(); } catch (e) { /* ignore */ }
+    try { if (extra2) extra2.disconnect(); } catch (e) { /* ignore */ }
   };
 }
 
@@ -313,6 +329,69 @@ const SFX = {
     nz(o, t, 'bandpass', 800, 2600, 1.5, 0.55, 0.32, 0.2);
     tone(o, t, 'sine', 500, 720, 0.5, 0.07, 0.2);
   },
+  // springy whoosh-up leaving a ramp
+  jump: function (o, t) {
+    tone(o, t, 'sine', 160, 640, 0.26, 0.4, 0.01);
+    tone(o, t + 0.02, 'triangle', 320, 1100, 0.2, 0.14, 0.01);
+    nz(o, t, 'bandpass', 500, 3800, 1.4, 0.36, 0.3, 0.03);
+  },
+  // soft thud + short hiss (scaled by opts.vol through the voice gain)
+  land: function (o, t) {
+    tone(o, t, 'sine', 130, 46, 0.24, 0.6, 0.003);
+    nz(o, t, 'lowpass', 1400, 180, 0.8, 0.16, 0.4, 0.003);
+    nz(o, t + 0.02, 'highpass', 3500, 6500, 0.7, 0.22, 0.12, 0.02);
+  },
+  // quick rising sparkle sweep while flipping
+  trick: function (o, t) {
+    const f = [1047, 1319, 1568, 2093, 2637];
+    for (let i = 0; i < f.length; i++) tone(o, t + i * 0.04, 'sine', f[i], f[i] * 1.06, 0.1, 0.14, 0.003);
+    tone(o, t, 'triangle', 400, 1600, 0.25, 0.08, 0.02);
+    nz(o, t, 'bandpass', 1500, 9000, 2, 0.32, 0.18, 0.05);
+  },
+  // bright reward chord stab + shimmer
+  trick_land: function (o, t) {
+    const ch = [587.33, 739.99, 880, 1174.66];
+    for (let i = 0; i < ch.length; i++) tone(o, t, 'triangle', ch[i], 0, 0.42, 0.16, 0.004);
+    tone(o, t, 'sawtooth', ch[0] * 1.003, 0, 0.18, 0.06, 0.004);
+    tone(o, t, 'sawtooth', ch[2] * 0.997, 0, 0.18, 0.05, 0.004);
+    tone(o, t + 0.08, 'sine', 2349.3, 0, 0.5, 0.1, 0.005);
+    tone(o, t + 0.14, 'sine', 2960, 0, 0.45, 0.08, 0.005);
+    nz(o, t + 0.04, 'highpass', 6500, 9000, 0.7, 0.6, 0.1, 0.02);
+  },
+  // dramatic falling buzz + explosion burst
+  eliminated: function (o, t) {
+    tone(o, t, 'sawtooth', 520, 48, 1.1, 0.3, 0.005);
+    tone(o, t, 'square', 390, 36, 1.0, 0.14, 0.005);
+    nz(o, t + 0.05, 'lowpass', 4000, 120, 0.9, 1.3, 0.7, 0.005);
+    nz(o, t + 0.05, 'bandpass', 1200, 300, 1.5, 0.5, 0.35, 0.003);
+    tone(o, t + 0.05, 'sine', 110, 28, 0.9, 0.7, 0.003);
+  },
+  // two short tense ticks
+  ko_warn: function (o, t) {
+    for (let i = 0; i < 2; i++) {
+      const k = t + i * 0.17;
+      tone(o, k, 'square', 1760, 1700, 0.05, 0.16, 0.001);
+      tone(o, k, 'triangle', 880, 0, 0.07, 0.2, 0.001);
+    }
+  },
+  // tape-rewind style whoosh
+  replay: function (o, t) {
+    nz(o, t, 'bandpass', 250, 4200, 3, 0.55, 0.4, 0.25);
+    tone(o, t, 'sawtooth', 90, 1100, 0.5, 0.07, 0.2);
+    tone(o, t + 0.47, 'triangle', 1800, 600, 0.1, 0.12, 0.003);
+  },
+  studio_draw: function (o, t) {
+    nz(o, t, 'highpass', 3500, 5000, 0.8, 0.03, 0.07, 0.002);
+  },
+  studio_ok: function (o, t) {
+    tone(o, t, 'sine', 784, 0, 0.12, 0.18, 0.005);
+    tone(o, t + 0.08, 'sine', 1175, 0, 0.2, 0.18, 0.005);
+    tone(o, t + 0.08, 'triangle', 2350, 0, 0.12, 0.04, 0.005);
+  },
+  studio_bad: function (o, t) {
+    tone(o, t, 'triangle', 196, 150, 0.16, 0.24, 0.005);
+    tone(o, t, 'sine', 98, 0, 0.16, 0.2, 0.005);
+  },
 };
 
 function playSfx(name, opts) {
@@ -323,6 +402,9 @@ function playSfx(name, opts) {
   if (name === 'item_roulette') {
     if (now - lastRoulette < 0.03) return;
     lastRoulette = now;
+  } else if (name === 'studio_draw') {
+    if (now - lastDraw < 0.035 && now >= lastDraw) return;
+    lastDraw = now;
   }
   const v = clamp(num(opts && opts.vol, 1), 0, 1);
   const pan = clamp(num(opts && opts.pan, 0), -1, 1);
@@ -422,6 +504,204 @@ const RESULTS = {
 
 const SONGS = { menu: MENU, race: RACE, final: FINAL, results: RESULTS };
 
+/* --- melodic timbres (lead, and arp when arpType names one) ---
+   osc: [waveform, freq multiple, detune cents, partial amp]; decay 0 = sustained */
+const TIMBRES = {
+  saw:       { osc: [['sawtooth', 1, -6, 1], ['square', 1, 7, 1]], atk: 0.012, decay: 0, gm: 1 },
+  bell:      { osc: [['sine', 1, 0, 1], ['triangle', 2, 3, 1]], atk: 0.004, decay: 0.5, gm: 1 },
+  reed:      { osc: [['sawtooth', 1, -4, 1], ['triangle', 2, 4, 0.4]], atk: 0.025, decay: 0, gm: 0.85, slide: 0.95 },
+  glass:     { osc: [['sine', 1, 0, 1], ['sine', 3, 3, 0.3]], atk: 0.003, decay: 0.8, gm: 1.15 },
+  marimba:   { osc: [['sine', 1, 0, 1], ['sine', 4, 0, 0.3]], atk: 0.002, decay: 0.35, gm: 1.25 },
+  flute:     { osc: [['sine', 1, 0, 1], ['triangle', 2, 0, 0.18]], atk: 0.06, decay: 0, gm: 1.15, slide: 0.985 },
+  pluck:     { osc: [['triangle', 1, 0, 1], ['sawtooth', 1, 7, 0.35]], atk: 0.003, decay: 0.3, gm: 1 },
+  pluckbell: { osc: [['sine', 1, 0, 1], ['square', 4, 0, 0.1]], atk: 0.002, decay: 0.32, gm: 1.15 },
+  drone:     { osc: [['sine', 0.5, 0, 1], ['square', 1, 0, 0.5]], atk: 0.05, decay: 0, gm: 0.9 },
+};
+
+/* --- modes --- */
+const AEOLIAN = [0, 2, 3, 5, 7, 8, 10];
+const DORIAN = [0, 2, 3, 5, 7, 9, 10];
+const PHRYGIAN = [0, 1, 3, 5, 7, 8, 10];
+const PHRYG_DOM = [0, 1, 4, 5, 7, 8, 10];
+const LYDIAN = [0, 2, 4, 6, 7, 9, 11];
+const MIXO = [0, 2, 4, 5, 7, 9, 10];
+const IONIAN = [0, 2, 4, 5, 7, 9, 11];
+const HARM = [0, 2, 3, 5, 7, 8, 11];
+
+/* --- world themes ---
+   prog: chord roots as scale degrees (one per bar). lead rows: one char per
+   16th, hex scale degree from leadBase ('.' = rest). bass: '1' root,
+   '2' octave, '3' fifth. perc: h/l hand drum, s shaker, b wood block,
+   c chime, u bubble. All patterns are original. */
+const THEMES = {
+  city: null, // the original VOLTLINE race set
+  desert: {
+    bpm: 126, root: 40, padBase: 52, arpBase: 64, leadBase: 64, scale: PHRYG_DOM, prog: [0, 1, 0, 6],
+    lead: ['7...8.7.5...4...', '4..5..4.2...1.0.', '7..8..9.a...9.8.', '7.....5.4.2.1...'],
+    leadType: 'reed', resLead: 'pluck', leadFrom: 4, leadCut: 2600,
+    arpType: 'pluck', arp: [0, 1, 2, 1, 3, 2, 1, 2], arpEvery: 2, arpCut: 2400,
+    padWave: 'triangle', padAtk: 0.5, padCut: 1000,
+    bass: '1..1..2.1.1...2.', bassType: 'saw', bassLen: 1.6, bassCut: 520,
+    kick: 'x.....x...x.....', snare: '....x.......x...', hat: '..-...-...-...-.', perc: 'l.h...h.l...h.hs',
+    kickType: 'soft', snareType: 'clap', swing: 0.12, fill: false, duck: 0.5, dly: 3, fb: 0.3, wet: 0.25,
+    lv: { kick: 0.8, snare: 0.32, hat: 0.12, bass: 0.26, arp: 0.09, pad: 0.08, lead: 0.12, perc: 0.4 },
+  },
+  ice: {
+    bpm: 124, root: 50, padBase: 62, arpBase: 74, leadBase: 62, scale: LYDIAN, prog: [0, 1, 5, 1],
+    lead: ['9...b...a...7...', '8...9...6...4...', '9...b...c...b.a.', '9.......8...6...'],
+    leadType: 'glass', resLead: 'glass', leadFrom: 4, leadCut: 6500,
+    arpType: 'triangle', arp: [0, 2, 3, 2, 4, 3, 2, 1, 0, 2, 3, 4, 5, 4, 3, 2], arpEvery: 1, arpCut: 3600,
+    padWave: 'triangle', padAtk: 0.7, padCut: 2200,
+    bass: '1.......1...1...', bassType: 'sub', bassLen: 3.5, bassCut: 600,
+    kick: 'x.......x..x....', snare: '....x.......x...', hat: 'x-x-x-x-x-x-x-x-', perc: '...c.......c..c.',
+    kickType: 'std', snareType: 'rim', swing: 0, fill: true, duck: 0.45, dly: 3, fb: 0.4, wet: 0.36,
+    lv: { kick: 0.85, snare: 0.3, hat: 0.08, bass: 0.3, arp: 0.07, pad: 0.08, lead: 0.14, perc: 0.07 },
+  },
+  void: {
+    bpm: 116, root: 38, padBase: 50, arpBase: 62, leadBase: 62, scale: PHRYGIAN, prog: [0, 1, 0, 5],
+    lead: ['4.......5...4...', '1.......0.......', '4.......7...6...', '5.......4...1...'],
+    leadType: 'drone', resLead: 'bell', leadFrom: 4, leadCut: 1500,
+    arpType: 'square', arp: [0, 1, 2, 1, 0, 2, 1, 0], arpEvery: 2, arpCut: 1200,
+    padWave: 'sawtooth', padAtk: 1.0, padCut: 700,
+    bass: '1.........1.....', bassType: 'saw', bassLen: 4, bassCut: 380,
+    kick: 'x.......x.......', snare: '........x.......', hat: '..-...-...-...-.', perc: 'l.............l.',
+    kickType: 'heavy', snareType: 'clap', swing: 0, fill: false, duck: 0.4, dly: 3, fb: 0.48, wet: 0.38,
+    lv: { kick: 0.95, snare: 0.3, hat: 0.09, bass: 0.28, arp: 0.06, pad: 0.1, lead: 0.1, perc: 0.35 },
+  },
+  coast: {
+    bpm: 106, root: 43, padBase: 55, arpBase: 67, leadBase: 67, scale: MIXO, prog: [0, 6, 3, 0],
+    lead: ['4..5.4..2...4...', '6..5.4..3...2...', '4..5.7..9...8.7.', '6...5...4..2.1..'],
+    leadType: 'pluck', resLead: 'pluck', leadFrom: 4, leadCut: 3000,
+    arpType: 'triangle', arp: [0, 2, 1, 3, 2, 4, 3, 2], arpEvery: 2, arpCut: 2200,
+    padWave: 'sawtooth', padAtk: 0.45, padCut: 1200,
+    bass: '1..3.1.21..3.12.', bassType: 'saw', bassLen: 1.4, bassCut: 640,
+    kick: 'x......x..x.....', snare: '....x.......x...', hat: '..x...x...x...o.', perc: '.s.s.s.s.s.s.s.s',
+    kickType: 'soft', snareType: 'clap', swing: 0.18, fill: false, duck: 0.55, dly: 3, fb: 0.32, wet: 0.26,
+    lv: { kick: 0.8, snare: 0.3, hat: 0.12, bass: 0.24, arp: 0.08, pad: 0.08, lead: 0.14, perc: 0.12 },
+  },
+  grove: {
+    bpm: 114, root: 40, padBase: 52, arpBase: 64, leadBase: 64, scale: DORIAN, prog: [0, 3, 0, 6],
+    lead: ['4.......5.4.2...', '3.......2...1...', '4.......7.8.9...', '8.......7...4...'],
+    leadType: 'flute', resLead: 'marimba', leadFrom: 4, leadCut: 2400,
+    arpType: 'marimba', arp: [0, 2, 1, 3, 2, 4, 3, 1, 0, 2, 4, 5, 4, 2, 3, 1], arpEvery: 1, arpCut: 3200,
+    padWave: 'triangle', padAtk: 0.8, padCut: 900,
+    bass: '1.....1...1.....', bassType: 'sub', bassLen: 3, bassCut: 500,
+    kick: 'x.....x.........', snare: '....x.......x...', hat: '..............-.', perc: 'b..b..h.b..l..h.',
+    kickType: 'soft', snareType: 'rim', swing: 0.1, fill: false, duck: 0.7, dly: 3, fb: 0.3, wet: 0.24,
+    lv: { kick: 0.6, snare: 0.22, hat: 0.06, bass: 0.3, arp: 0.09, pad: 0.07, lead: 0.12, perc: 0.22 },
+  },
+  storm: {
+    bpm: 150, root: 36, padBase: 48, arpBase: 60, leadBase: 60, scale: HARM, prog: [0, 5, 3, 4],
+    lead: ['7..9..b.a..9.8..', '7..6..7.4.......', '9..a..c.b..9.a..', 'b...a...9...8.6.'],
+    leadType: 'saw', resLead: 'saw', leadFrom: 4, leadCut: 3400,
+    arpType: 'square', arp: [0, 1, 2, 3, 2, 1, 2, 4, 0, 1, 2, 3, 5, 4, 3, 2], arpEvery: 1, arpCut: 2200,
+    padWave: 'sawtooth', padAtk: 0.2, padCut: 1100,
+    bass: '2111211121112121', bassType: 'saw', bassLen: 0.8, bassCut: 950,
+    kick: 'x...x...x...x.x.', snare: '....x.......x...', hat: 'x-x-x-x-x-x-x-o-', perc: '...............l',
+    kickType: 'heavy', snareType: 'snare', swing: 0, fill: true, duck: 0.25, dly: 3, fb: 0.28, wet: 0.22,
+    lv: { kick: 1.0, snare: 0.55, hat: 0.18, bass: 0.24, arp: 0.07, pad: 0.07, lead: 0.11, perc: 0.35 },
+  },
+  candy: {
+    bpm: 132, root: 41, padBase: 53, arpBase: 65, leadBase: 65, scale: IONIAN, prog: [0, 5, 3, 4],
+    lead: ['4.7.9.7.8...7...', '5.7.9.a.9...7...', '3.5.7.5.6...5...', '4.6.8.6.7...8.9.'],
+    leadType: 'pluckbell', resLead: 'pluckbell', leadFrom: 2, leadCut: 5200,
+    arpType: 'triangle', arp: [0, 2, 1, 3, 2, 4, 3, 5], arpEvery: 2, arpCut: 3000,
+    padWave: 'square', padAtk: 0.15, padCut: 1000,
+    bass: '1.2.1.2.1.2.1.22', bassType: 'saw', bassLen: 0.75, bassCut: 800,
+    kick: 'x.....x.x.......', snare: '....x.......x...', hat: '..x...x...x...x.', perc: '.b.....b...b..c.',
+    kickType: 'std', snareType: 'clap', swing: 0.22, fill: true, duck: 0.5, dly: 2, fb: 0.25, wet: 0.22,
+    lv: { kick: 0.85, snare: 0.4, hat: 0.12, bass: 0.22, arp: 0.08, pad: 0.05, lead: 0.15, perc: 0.16 },
+  },
+  reef: {
+    bpm: 90, root: 39, padBase: 51, arpBase: 63, leadBase: 63, scale: IONIAN, prog: [0, 3, 5, 4],
+    lead: ['9.......8.......', '7...........4...', '9.......b.......', 'a.......9...6...'],
+    leadType: 'bell', resLead: 'glass', leadFrom: 4, leadCut: 2800,
+    arpType: 'sine', arp: [0, 2, 4, 3], arpEvery: 4, arpCut: 2000,
+    padWave: 'sawtooth', padAtk: 1.2, padCut: 560,
+    bass: '1.........1.....', bassType: 'sub', bassLen: 6, bassCut: 420,
+    kick: 'x.........x.....', snare: '........x.......', hat: '......-.......-.', perc: '...u.......u..u.',
+    kickType: 'soft', snareType: 'rim', swing: 0, fill: false, duck: 0.8, dly: 4, fb: 0.5, wet: 0.42,
+    lv: { kick: 0.5, snare: 0.14, hat: 0.08, bass: 0.3, arp: 0.08, pad: 0.12, lead: 0.12, perc: 0.08 },
+  },
+};
+
+function scaleDeg(sc, d) {
+  const o = Math.floor(d / 7);
+  return sc[d - o * 7] + 12 * o;
+}
+
+function buildRace(th) {
+  const sc = th.scale || AEOLIAN;
+  const chords = th.prog.map(function (d) {
+    let r = scaleDeg(sc, d);
+    const third = scaleDeg(sc, d + 2) - r;
+    if (r > 6) r -= 12;
+    return [r, third];
+  });
+  const lead = th.lead.map(function (row) {
+    const out = [];
+    for (let i = 0; i < 16; i++) {
+      const ch = row.charAt(i);
+      const n = parseInt(ch, 16);
+      out.push(isNaN(n) ? null : scaleDeg(sc, n));
+    }
+    return out;
+  });
+  const bass = [];
+  for (let i = 0; i < 16; i++) {
+    const n = parseInt(th.bass.charAt(i), 10);
+    bass.push(isNaN(n) ? 0 : n);
+  }
+  const s = Object.assign({}, th);
+  s.transpose = 0;
+  s.chords = chords;
+  s.lead = lead;
+  s.bass = bass;
+  s.lv = Object.assign({}, th.lv);
+  return s;
+}
+
+function denserHat(h) {
+  let o = '';
+  for (let i = 0; i < h.length; i++) {
+    const c = h.charAt(i);
+    o += (c === '.' && (i & 1)) ? '-' : c;
+  }
+  return o;
+}
+
+const songCache = {};
+
+// Resolve the song object for a music name under the current theme.
+function songFor(name) {
+  if (!has(SONGS, name)) return null;
+  if (name === 'menu' || !THEMES[curTheme]) return SONGS[name];
+  const key = curTheme + ':' + name;
+  if (has(songCache, key)) return songCache[key];
+  const th = THEMES[curTheme];
+  let s;
+  if (name === 'race') {
+    s = buildRace(th);
+  } else if (name === 'final') {
+    const r = songFor('race');
+    s = Object.assign({}, r, {
+      bpm: r.bpm * 1.08, transpose: 1, hat: denserHat(r.hat), fill: true,
+    });
+  } else { // results: lightly flavoured
+    s = Object.assign({}, RESULTS, {
+      leadType: th.resLead || RESULTS.leadType,
+      arpType: th.arpType === 'marimba' ? 'marimba' : RESULTS.arpType,
+      padWave: th.padWave, padAtk: th.padAtk,
+      swing: (th.swing || 0) * 0.6,
+      perc: th.perc, kickType: th.kickType === 'heavy' ? 'std' : th.kickType,
+      snareType: th.snareType, dly: th.dly, fb: th.fb, wet: th.wet,
+      lv: Object.assign({}, RESULTS.lv, { perc: (th.lv.perc || 0) * 0.8 }),
+    });
+  }
+  songCache[key] = s;
+  return s;
+}
+
 function mkFilter(type, freq, q) {
   const f = ctx.createBiquadFilter();
   f.type = type;
@@ -443,8 +723,8 @@ function makeTrack(song) {
 
   const bassF = mkFilter('lowpass', song.bassCut, 3);
   const padF = mkFilter('lowpass', song.padCut, 0.7);
-  const arpF = mkFilter('lowpass', 2800, 1.5);
-  const leadF = mkFilter('lowpass', 4200, 0.8);
+  const arpF = mkFilter('lowpass', num(song.arpCut, 2800), 1.5);
+  const leadF = mkFilter('lowpass', num(song.leadCut, 4200), 0.8);
   const hatF = mkFilter('highpass', 7500, 0.7);
   const snF = mkFilter('highpass', 1300, 0.7);
   bassF.connect(duck);
@@ -460,9 +740,9 @@ function makeTrack(song) {
   const fb = ctx.createGain();
   const wet = ctx.createGain();
   send.gain.value = 1;
-  delay.delayTime.value = Math.min(0.95, stepDur * 3);
-  fb.gain.value = 0.3;
-  wet.gain.value = 0.28;
+  delay.delayTime.value = Math.min(0.95, stepDur * num(song.dly, 3));
+  fb.gain.value = clamp(num(song.fb, 0.3), 0, 0.7);
+  wet.gain.value = num(song.wet, 0.28);
   arpF.connect(send);
   leadF.connect(send);
   send.connect(delay);
@@ -473,10 +753,25 @@ function makeTrack(song) {
 
   return {
     song: song, out: out, duck: duck, bassF: bassF, padF: padF, arpF: arpF,
-    leadF: leadF, hatF: hatF, snF: snF,
+    leadF: leadF, hatF: hatF, snF: snF, delay: delay, fb: fb, wet: wet,
     nodes: [out, duck, bassF, padF, arpF, leadF, hatF, snF, send, delay, fb, wet],
-    step: 0, next: now + 0.08, stepDur: stepDur,
+    step: 0, next: now + 0.08, stepDur: stepDur, pending: null,
   };
+}
+
+// Swap a playing track onto a new song (called on a bar boundary).
+function applySong(tr, S) {
+  tr.pending = null;
+  tr.song = S;
+  tr.stepDur = 60 / S.bpm / 4;
+  const t = ctx.currentTime;
+  tr.bassF.frequency.setTargetAtTime(S.bassCut, t, 0.1);
+  tr.padF.frequency.setTargetAtTime(S.padCut, t, 0.1);
+  tr.arpF.frequency.setTargetAtTime(num(S.arpCut, 2800), t, 0.1);
+  tr.leadF.frequency.setTargetAtTime(num(S.leadCut, 4200), t, 0.1);
+  tr.delay.delayTime.setTargetAtTime(Math.min(0.95, tr.stepDur * num(S.dly, 3)), t, 0.25);
+  tr.fb.gain.setTargetAtTime(clamp(num(S.fb, 0.3), 0, 0.7), t, 0.2);
+  tr.wet.gain.setTargetAtTime(num(S.wet, 0.28), t, 0.2);
 }
 
 function killTrack(tr) {
@@ -498,17 +793,21 @@ function killTrack(tr) {
 
 /* --- music instruments --- */
 
+// [start Hz, end Hz, sweep s, decay s]
+const KICKS = { std: [165, 46, 0.11, 0.26], heavy: [200, 36, 0.15, 0.42], soft: [135, 52, 0.08, 0.2] };
+
 function mKick(tr, t, v) {
   if (live.m >= MAX_MUSIC_VOICES) return;
+  const k = KICKS[tr.song.kickType] || KICKS.std;
   const o = ctx.createOscillator();
   const g = ctx.createGain();
   o.type = 'sine';
-  o.frequency.setValueAtTime(165, t);
-  o.frequency.exponentialRampToValueAtTime(46, t + 0.11);
+  o.frequency.setValueAtTime(k[0], t);
+  o.frequency.exponentialRampToValueAtTime(k[1], t + k[2]);
   g.gain.setValueAtTime(v, t);
-  g.gain.exponentialRampToValueAtTime(0.0001, t + 0.26);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + k[3]);
   o.connect(g); g.connect(tr.out);
-  o.start(t); o.stop(t + 0.28);
+  o.start(t); o.stop(t + k[3] + 0.02);
   track1(o, 'm', g);
   // sidechain pump
   const dk = tr.duck.gain;
@@ -516,7 +815,42 @@ function mKick(tr, t, v) {
   dk.linearRampToValueAtTime(1, t + Math.min(0.24, tr.stepDur * 1.8));
 }
 
+function mClap(tr, t, v) {
+  if (live.m >= MAX_MUSIC_VOICES) return;
+  const s = ctx.createBufferSource();
+  const g = ctx.createGain();
+  s.buffer = noiseBuf; s.loop = true;
+  const G = g.gain;
+  G.setValueAtTime(0.0001, t);
+  G.linearRampToValueAtTime(v, t + 0.002);
+  G.exponentialRampToValueAtTime(v * 0.15, t + 0.012);
+  G.setValueAtTime(v * 0.85, t + 0.014);
+  G.exponentialRampToValueAtTime(v * 0.15, t + 0.026);
+  G.setValueAtTime(v * 0.75, t + 0.028);
+  G.exponentialRampToValueAtTime(0.0001, t + 0.2);
+  s.connect(g); g.connect(tr.snF);
+  s.start(t, Math.random() * 1.5); s.stop(t + 0.22);
+  track1(s, 'm', g);
+}
+
+function mRim(tr, t, v) {
+  if (live.m >= MAX_MUSIC_VOICES) return;
+  const o = ctx.createOscillator();
+  const g = ctx.createGain();
+  o.type = 'triangle';
+  o.frequency.setValueAtTime(900, t);
+  o.frequency.exponentialRampToValueAtTime(760, t + 0.04);
+  g.gain.setValueAtTime(v * 0.8, t);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + 0.06);
+  o.connect(g); g.connect(tr.out);
+  o.start(t); o.stop(t + 0.08);
+  track1(o, 'm', g);
+}
+
 function mSnare(tr, t, v) {
+  const ty = tr.song.snareType;
+  if (ty === 'clap') { mClap(tr, t, v); return; }
+  if (ty === 'rim') { mRim(tr, t, v); return; }
   if (live.m >= MAX_MUSIC_VOICES - 1) return;
   const s = ctx.createBufferSource();
   const g = ctx.createGain();
@@ -575,7 +909,92 @@ function mBass(tr, t, midi, dur, v) {
   }
 }
 
+// Multi-partial melodic note through a timbre definition.
+function mNote(tr, t, midi, dur, v, tb, dest, rel) {
+  const oscs = tb.osc;
+  if (live.m >= MAX_MUSIC_VOICES - oscs.length + 1) return;
+  const f = mtof(midi);
+  const vv = v * (tb.gm || 1);
+  const atk = Math.min(tb.atk, dur * 0.5);
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.linearRampToValueAtTime(vv, t + atk);
+  let stopAt;
+  if (tb.decay > 0) {
+    const end = t + dur + rel;
+    g.gain.exponentialRampToValueAtTime(0.0001, end);
+    stopAt = end + 0.02;
+  } else {
+    g.gain.setValueAtTime(vv, t + Math.max(atk, dur * 0.7));
+    g.gain.linearRampToValueAtTime(0.0001, t + dur + 0.04);
+    stopAt = t + dur + 0.06;
+  }
+  g.connect(dest);
+  for (let i = 0; i < oscs.length; i++) {
+    const p = oscs[i];
+    const o = ctx.createOscillator();
+    const fr = f * p[1];
+    o.type = p[0];
+    if (tb.slide) {
+      o.frequency.setValueAtTime(fr * tb.slide, t);
+      o.frequency.exponentialRampToValueAtTime(fr, t + 0.08);
+    } else {
+      o.frequency.value = fr;
+    }
+    o.detune.value = p[2];
+    let pg = null;
+    if (p[3] !== 1) {
+      pg = ctx.createGain();
+      pg.gain.value = p[3];
+      o.connect(pg); pg.connect(g);
+    } else {
+      o.connect(g);
+    }
+    o.start(t); o.stop(stopAt);
+    if (i === 0) track1(o, 'm', g, pg);
+    else track1(o, 'm', pg);
+  }
+}
+
+// Hand percussion / colour hits. chordMidi is used by the chime.
+function mPerc(tr, t, ch, v, chordMidi) {
+  if (live.m >= MAX_MUSIC_VOICES) return;
+  if (ch === 's') {
+    const s = ctx.createBufferSource();
+    const g = ctx.createGain();
+    s.buffer = noiseBuf; s.loop = true;
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(v, t + 0.008);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.07);
+    s.connect(g); g.connect(tr.snF);
+    s.start(t, Math.random() * 1.5); s.stop(t + 0.09);
+    track1(s, 'm', g);
+    return;
+  }
+  // [wave, f0, f1, sweep, decay, dest]
+  let p;
+  if (ch === 'h') p = ['sine', 340, 250, 0.05, 0.13, tr.out];
+  else if (ch === 'l') p = ['sine', 180, 118, 0.08, 0.24, tr.out];
+  else if (ch === 'b') p = ['triangle', 1250, 1180, 0.03, 0.05, tr.out];
+  else if (ch === 'c') { const fc = mtof(chordMidi); p = ['sine', fc, fc, 0, 0.45, tr.leadF]; }
+  else if (ch === 'u') p = ['sine', 480, 1500, 0.08, 0.1, tr.leadF];
+  else return;
+  const o = ctx.createOscillator();
+  const g = ctx.createGain();
+  o.type = p[0];
+  o.frequency.setValueAtTime(p[1], t);
+  if (p[3] > 0 && p[2] !== p[1]) o.frequency.exponentialRampToValueAtTime(p[2], t + p[3]);
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.linearRampToValueAtTime(v, t + 0.002);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + p[4]);
+  o.connect(g); g.connect(p[5]);
+  o.start(t); o.stop(t + p[4] + 0.02);
+  track1(o, 'm', g);
+}
+
 function mArp(tr, t, midi, dur, v) {
+  const tb = has(TIMBRES, tr.song.arpType) ? TIMBRES[tr.song.arpType] : null;
+  if (tb) { mNote(tr, t, midi, dur, v, tb, tr.arpF, tb.decay * 0.5); return; }
   if (live.m >= MAX_MUSIC_VOICES) return;
   const o = ctx.createOscillator();
   const g = ctx.createGain();
@@ -593,14 +1012,16 @@ function mPad(tr, t, midis, dur, v) {
   if (live.m >= MAX_MUSIC_VOICES - 3) return;
   const g = ctx.createGain();
   const end = t + dur + 0.35;
+  const atk = Math.min(num(tr.song.padAtk, 0.25), dur * 0.6);
   g.gain.setValueAtTime(0.0001, t);
-  g.gain.linearRampToValueAtTime(v, t + 0.25);
+  g.gain.linearRampToValueAtTime(v, t + atk);
   g.gain.setValueAtTime(v, t + dur);
   g.gain.linearRampToValueAtTime(0.0001, end);
   g.connect(tr.padF);
+  const wave = tr.song.padWave || 'sawtooth';
   for (let i = 0; i < midis.length; i++) {
     const o = ctx.createOscillator();
-    o.type = 'sawtooth';
+    o.type = wave;
     o.frequency.value = mtof(midis[i]);
     o.detune.value = (i % 2 ? 8 : -8);
     o.connect(g);
@@ -610,32 +1031,8 @@ function mPad(tr, t, midis, dur, v) {
 }
 
 function mLead(tr, t, midi, dur, v) {
-  if (live.m >= MAX_MUSIC_VOICES - 1) return;
-  const bell = tr.song.leadType === 'bell';
-  const f = mtof(midi);
-  const g = ctx.createGain();
-  g.gain.setValueAtTime(0.0001, t);
-  g.gain.linearRampToValueAtTime(v, t + (bell ? 0.004 : 0.012));
-  if (bell) {
-    g.gain.exponentialRampToValueAtTime(0.0001, t + dur + 0.5);
-  } else {
-    g.gain.setValueAtTime(v, t + dur * 0.7);
-    g.gain.linearRampToValueAtTime(0.0001, t + dur + 0.04);
-  }
-  g.connect(tr.leadF);
-  const stopAt = t + dur + (bell ? 0.52 : 0.06);
-  const types = bell ? ['sine', 'triangle'] : ['sawtooth', 'square'];
-  const mult = bell ? [1, 2] : [1, 1];
-  const det = bell ? [0, 3] : [-6, 7];
-  for (let i = 0; i < 2; i++) {
-    const o = ctx.createOscillator();
-    o.type = types[i];
-    o.frequency.value = f * mult[i];
-    o.detune.value = det[i];
-    o.connect(g);
-    o.start(t); o.stop(stopAt);
-    track1(o, 'm', i === 0 ? g : null);
-  }
+  const tb = has(TIMBRES, tr.song.leadType) ? TIMBRES[tr.song.leadType] : TIMBRES.saw;
+  mNote(tr, t, midi, dur, v, tb, tr.leadF, tb.decay);
 }
 
 function scheduleStep(tr, step, t) {
@@ -649,21 +1046,35 @@ function scheduleStep(tr, step, t) {
   const third = chord[1];
   const inFill = S.fill && (bar % 8 === 7) && s16 >= 12;
 
+  // swing: push odd 16ths late
+  if (S.swing && (s16 & 1)) t += S.swing * sd;
+
   // drums
-  if (S.kick.charAt(s16) !== '.' && !inFill) mKick(tr, t, lv.kick);
-  if (inFill) {
-    mSnare(tr, t, lv.snare * (0.45 + 0.18 * (s16 - 12)));
-  } else if (S.snare.charAt(s16) !== '.') {
-    mSnare(tr, t, lv.snare);
+  if (S.kick.charAt(s16) !== '.' && !inFill && lv.kick > 0) mKick(tr, t, lv.kick);
+  if (lv.snare > 0) {
+    if (inFill) {
+      mSnare(tr, t, lv.snare * (0.45 + 0.18 * (s16 - 12)));
+    } else if (S.snare.charAt(s16) !== '.') {
+      mSnare(tr, t, lv.snare);
+    }
   }
   const h = S.hat.charAt(s16);
-  if (h === 'x') mHat(tr, t, lv.hat, false);
-  else if (h === '-') mHat(tr, t, lv.hat * 0.5, false);
-  else if (h === 'o') mHat(tr, t, lv.hat * 0.9, true);
+  if (lv.hat > 0) {
+    if (h === 'x') mHat(tr, t, lv.hat, false);
+    else if (h === '-') mHat(tr, t, lv.hat * 0.5, false);
+    else if (h === 'o') mHat(tr, t, lv.hat * 0.9, true);
+  }
+  if (S.perc && lv.perc > 0) {
+    const pc = S.perc.charAt(s16);
+    if (pc && pc !== '.') {
+      const ct = [0, third, 7];
+      mPerc(tr, t, pc, lv.perc, S.arpBase + off + 12 + ct[(bar + s16) % 3]);
+    }
+  }
 
   // bass
   const b = S.bass[s16];
-  if (b) mBass(tr, t, S.root + off + (b === 2 ? 12 : 0), sd * S.bassLen, lv.bass);
+  if (b) mBass(tr, t, S.root + off + (b === 2 ? 12 : b === 3 ? 7 : 0), sd * S.bassLen, lv.bass);
 
   // pad: one chord per bar
   if (s16 === 0) {
@@ -680,7 +1091,7 @@ function scheduleStep(tr, step, t) {
   }
 
   // lead motif: second half of every 8-bar phrase
-  if (S.lead && (bar % 8) >= 4) {
+  if (S.lead && (bar % 8) >= (S.leadFrom == null ? 4 : S.leadFrom)) {
     const row = S.lead[bar % S.lead.length];
     const n = row[s16];
     if (n !== null && n !== undefined) {
@@ -703,6 +1114,7 @@ function musicTick() {
     }
     let guard = 0;
     while (track.next < now + LOOKAHEAD && guard < 8) {
+      if (track.pending && (track.step % 16) === 0) applySong(track, track.pending);
       scheduleStep(track, track.step, Math.max(track.next, now + 0.002));
       track.next += track.stepDur;
       track.step++;
@@ -715,7 +1127,7 @@ function startMusic(name) {
   if (!ctx) return;
   if (track) { killTrack(track); track = null; }
   if (name && has(SONGS, name)) {
-    track = makeTrack(SONGS[name]);
+    track = makeTrack(songFor(name));
     if (timer === null) timer = setInterval(musicTick, TICK_MS);
   } else if (timer !== null) {
     clearInterval(timer);
@@ -908,6 +1320,47 @@ export const audio = {
     try {
       muted = !!m;
       applyVolumes();
+    } catch (e) { /* never throw */ }
+  },
+
+  // World flavour for race / final / results music; lands on the next bar.
+  setTheme(theme) {
+    try {
+      const th = (typeof theme === 'string' && has(THEMES, theme)) ? theme : 'city';
+      if (th === curTheme) return;
+      curTheme = th;
+      if (ctx && track && wantMusic) {
+        const s = songFor(wantMusic);
+        track.pending = (s && s !== track.song) ? s : null;
+      }
+    } catch (e) { /* never throw */ }
+  },
+
+  // Lower music by amount (0..1) for seconds, then restore smoothly.
+  duck(amount, seconds) {
+    try {
+      if (!ctx || !duckNode) return;
+      const a = clamp(num(amount, 0.5), 0, 1);
+      const s = clamp(num(seconds, 1.5), 0, 60);
+      const now = ctx.currentTime;
+      let level = 1 - a;
+      let end = now + s;
+      if (now < duckEnd) {
+        level = Math.min(level, duckLevel);
+        end = Math.max(end, duckEnd);
+      }
+      duckLevel = level;
+      duckEnd = end;
+      const g = duckNode.gain;
+      if (typeof g.cancelAndHoldAtTime === 'function') {
+        g.cancelAndHoldAtTime(now);
+      } else {
+        const cur = g.value;
+        g.cancelScheduledValues(now);
+        g.setValueAtTime(cur, now);
+      }
+      g.setTargetAtTime(level, now, 0.08);
+      g.setTargetAtTime(1, end, 0.4);
     } catch (e) { /* never throw */ }
   },
 };
