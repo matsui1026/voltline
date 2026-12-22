@@ -287,7 +287,61 @@ export function buildTrack(def, mirror) {
     const p = track.posAt(s, (k % 2 ? -1 : 1) * def.half * 0.45);
     track.pads.push({ x: p.x, z: p.z, h: p.h, y: p.y });
   });
+  track.gates = placeGates(track);
+  track.skyRings = buildSkyRings(track);
   return track;
+}
+
+// ---------------------------------------------------------------- flight
+// A ring floats `alt` metres above the road at distance s, lateral offset lat.
+function ringAt(track, s, lat, alt, gold) {
+  const p = track.posAt(s, lat);
+  return { s: ((s % track.len) + track.len) % track.len, lat, alt, x: p.x, y: p.y + alt, z: p.z, h: p.h, gold: !!gold };
+}
+
+// Launch gates: 1–2 per lap. The gate covers one side of the road only, so taking the sky line (rings) or staying on
+// the ground (items, pads) is a choice. Derived from geometry alone, so every client in an online race agrees.
+function placeGates(track) {
+  const { n, step, len, curv, ramps, half } = track;
+  const L = Math.min(280, len * 0.17), want = len > 1500 ? 2 : 1, out = [];
+  const apart = (a, b) => { const d = Math.abs(a - b) % len; return Math.min(d, len - d); };
+  for (let g = 0; g < want; g++) {
+    let best = -1, bv = 1e9;
+    for (let s = 170; s < len - L - 90; s += 10) {
+      if (ramps.some(r => apart(r.s, s) < 70 || apart(r.s, s + L) < 45)) continue;   // run-up and landing clear of kickers
+      if (out.some(o => apart(o.s + L / 2, s + L / 2) < L + 260)) continue;
+      const i0 = Math.floor(s / step), N = Math.floor(L / step);
+      let lead = 0, sum = 0;
+      for (let q = -18; q < 14; q++) lead = Math.max(lead, Math.abs(curv[(i0 + q + n) % n]));
+      for (let q = 0; q < N; q += 2) sum += Math.abs(curv[(i0 + q) % n]);
+      let v = lead * 2.2 + sum / (N / 2);            // straight run-up matters most; bends in the air are fun
+      for (const r of ramps) if (r.s > s && r.s < s + L) v += 0.02;   // don't fly over the jumps if it can be helped
+      if (v < bv) { bv = v; best = s; }
+    }
+    if (best < 0) break;
+    out.push({ s: best });
+  }
+  out.sort((a, b) => a.s - b.s);
+  return out.map((o, k) => {
+    const side = k % 2 ? -1 : 1, lat = side * half * 0.5, rings = [];
+    const m = Math.floor((L - 60) / 32);
+    for (let r = 0; r <= m; r++) {
+      const u = r / m;
+      rings.push(ringAt(track, o.s + 48 + r * 32, Math.sin(u * Math.PI * 2) * -side * half * 0.5 + lat * (1 - u), 7.5 + 4 * Math.sin(u * Math.PI * 1.5), r === m));
+    }
+    const p = track.posAt(o.s, lat);
+    return { s: o.s, len: L, lat, w: half * 0.92, x: p.x, y: p.y, z: p.z, h: p.h, rings };
+  });
+}
+
+// Sky Race: rings all the way round, weaving in height and width. Every 6th is gold.
+function buildSkyRings(track) {
+  const { len, half } = track, m = Math.floor((len - 90) / 46), out = [];
+  for (let r = 0; r < m; r++) {
+    const s = 80 + r * 46, u = s / len * Math.PI * 2;
+    out.push(ringAt(track, s, half * 0.6 * Math.sin(u * 5 + 0.6), 7.5 + 3.4 * Math.sin(u * 3) + 1.8 * Math.sin(u * 8 + 1), r % 6 === 5));
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------- generated + drawn courses

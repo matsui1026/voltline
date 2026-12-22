@@ -1,5 +1,5 @@
 // Race simulation: craft physics, drift boosts, items, AI, and network state hooks.
-import { wrapAngle } from './track.js?v=9';
+import { wrapAngle } from './track.js?v=10';
 
 export const C = {
   MAX: 43, ACC: 24, BRAKE: 55, TURN: 1.5, KMH: 6,
@@ -8,6 +8,35 @@ export const C = {
   G: 30,          // arcade gravity (m/s²) — short, snappy jumps
   SLOPE: 8.5,     // how much hills speed you up / slow you down
   TRICK_T: 0.42,  // seconds for a full trick roll in the air
+  CEIL: 15,       // flight ceiling above the road (m)
+  CLIMB: 10, SINK: -5.5, DIVE: -15,   // glide vertical speeds (m/s)
+  RING_R: 4.4,    // generous ring radius
+};
+// ---- race rules the player can mix freely ----
+export const RULES = {
+  cls: { club: 0.86, pro: 1, volt: 1.18 },      // speed class: everything (speed, grip, acceleration) scales together
+  items: ['on', 'off', 'chaos'],
+  grav: { normal: 1, low: 0.5 },
+  flight: ['gates', 'off', 'all'],              // launch gates / ground only / fly the whole race
+};
+export const DEFAULT_RULES = { cls: 'pro', items: 'on', grav: 'normal', flight: 'gates' };
+export function normRules(r) {
+  r = r && typeof r === 'object' ? r : {};
+  return {
+    cls: typeof r.cls === 'string' && Object.prototype.hasOwnProperty.call(RULES.cls, r.cls) ? r.cls : 'pro',
+    items: RULES.items.includes(r.items) ? r.items : 'on',
+    grav: r.grav === 'low' ? 'low' : 'normal',
+    flight: RULES.flight.includes(r.flight) ? r.flight : 'gates',
+  };
+}
+// ---- Volt Drive: one signature ability per craft. t = duration (0 = instant), top = top-speed multiplier while active ----
+export const VOLTS = {
+  arc: { name: 'PULSE', jp: '周囲の機体を弾き飛ばす衝撃波', t: 0, top: 1 },
+  lance: { name: 'RAIL DRIVE', jp: '3秒間の超加速', t: 3, top: 1.28 },
+  wisp: { name: 'PHASE', jp: '透明化して攻撃も機体もすり抜ける', t: 4.5, top: 1.2 },
+  razor: { name: 'OVERCHARGE', jp: 'ドリフトが一瞬で溜まる', t: 6, top: 1.12 },
+  bastion: { name: 'TITAN', jp: '無敵化して触れた相手を弾く', t: 4.5, top: 1.12 },
+  halo: { name: 'SKYBURST', jp: 'どこからでも飛び立つ', t: 5, top: 1.3 },
 };
 export const COLORS = ['#22e6ff', '#ff2bd6', '#ffc531', '#7cff4f', '#ff6a3d', '#a78bfa'];
 // Selectable craft. stats are the 1–5 bars shown in the garage; the multipliers are what the physics uses.
@@ -26,7 +55,7 @@ export const ITEM_LABEL = { surge: 'SURGE', bolt: 'BOLT', trap: 'TRAP', aegis: '
 
 const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
 const loc = { i: 0, lat: 0, s: 0 };
-const NO_INPUT = { steer: 0, accel: false, brake: false, drift: false, item: false, launch: false };
+const NO_INPUT = { steer: 0, accel: false, brake: false, drift: false, climb: false, item: false, volt: false, launch: false };
 
 function pickItem(rank01) {
   const r = rank01;
@@ -47,15 +76,22 @@ function pickItem(rank01) {
 
 // roster: [{id, name, color, craft, kind:'local'|'ai'|'remote'}]; authority: this client simulates AI craft.
 // hooks: sfx(name, kart), net(type, data), local(type, kart, data)
-// opts: {laps, items:bool, difficulty:'easy'|'normal'|'hard', startItems:number (surge stock for time trial)}
+// opts: {laps, items:bool, difficulty:'easy'|'normal'|'hard', startItems:number (surge stock for time trial),
+//        rules: see RULES, stunt: seconds on the clock for a score run (0 = normal race)}
 const DIFF = { easy: -0.08, normal: -0.02, hard: 0.035 };
 export function createRace(track, roster, authority, hooks, opts) {
   opts = opts || {};
   const def = track.def;
+  const rules = normRules(opts.rules);
+  const K = RULES.cls[rules.cls], MAX = C.MAX * K, G = C.G * RULES.grav[rules.grav];
+  const FLY = rules.flight === 'all', CHAOS = rules.items === 'chaos';
   const race = {
     track, laps: opts.laps || def.laps, karts: [], traps: [], bolts: [], time: 0, countT: 3.8, state: 'count',
-    boxes: opts.items === false ? [] : track.boxes.map(b => ({ x: b.x, z: b.z, t: 0 })),
-    pads: track.pads, lastCount: 4, uid: 0, local: null,
+    boxes: opts.items === false || rules.items === 'off' ? [] : track.boxes.map((b, i) => ({ x: b.x, z: b.z, y: b.y + (FLY ? 3 + (i % 2) * 5 : 0), t: 0 })),
+    pads: track.pads, rules, max: MAX, fly: FLY,
+    gates: rules.flight === 'gates' ? track.gates : [],
+    rings: (FLY ? track.skyRings : rules.flight === 'gates' ? [].concat(...track.gates.map(g => g.rings)) : []).map(q => Object.assign({ hit: 0 }, q)),
+    stunt: opts.stunt ? { t: opts.stunt, score: 0, chain: 0, comboT: 0, bestCombo: 0 } : null, lastCount: 4, uid: 0, local: null,
     ko: !!opts.knockout, koCount: {}, outCount: 0,
   };
   const diff = DIFF[opts.difficulty] != null ? DIFF[opts.difficulty] : DIFF.normal;
@@ -76,7 +112,11 @@ export function createRace(track, roster, authority, hooks, opts) {
       finished: false, finishTime: null, gone: false,
       topMul: 1, turnMul: 1, aiLat: 0, aiT: 0, aiItemT: 0, aiBase: 1,
       net: null, yawVis: 0, lean: 0,
-      y: g.y || 0, vy: 0, air: false, airT: 0, trick: 0, trickDone: false, pitch: 0, prevDrift: false, aiTrick: false,
+      y: (g.y || 0) + (FLY ? 2 : 0), vy: 0, air: false, airT: 0, trick: 0, trickDone: false, trickN: 0, trickDir: 0, trickKind: 0,
+      glide: FLY, alt: FLY ? 2 : 0, base: g.y || 0, glideD: FLY ? Infinity : 0, ringRun: 0, ringSeen: 0,
+      volt: 0, ab: '', abT: 0, aiSky: -1, aiVoltT: 0,
+      st: { rings: 0, tricks: 0, ultra: 0, hits: 0, volts: 0, flights: 0, maxCombo: 0, air: 0 },   // per-race tallies (missions, XP)
+      pitch: 0, prevDrift: false, aiTrick: false,
       out: false, outLap: 0,
     };
     track.locate(k.x, k.z, -1, loc);
@@ -99,17 +139,71 @@ export function createRace(track, roster, authority, hooks, opts) {
   const net = (t, d) => hooks.net && hooks.net(t, d);
   const localEv = (t, k, d) => hooks.local && hooks.local(t, k, d);
 
+  // Volt gauge: fills from skilful driving, never from waiting around.
+  function charge(k, v) {
+    if (k.abT > 0 || k.finished) return;
+    const was = k.volt;
+    k.volt = Math.min(1, k.volt + v);
+    if (was < 1 && k.volt >= 1 && k === race.local) { sfx('volt_ready', k); localEv('voltReady', k); }
+  }
+  // Stunt runs: every trick chains into the combo; the multiplier drops when the chain timer runs out or you hit a wall.
+  function score(k, pts, label, sec) {
+    const S = race.stunt;
+    if (!S || k !== race.local || k.finished) return;
+    S.chain++; S.comboT = 4;
+    const mult = Math.min(8, S.chain);
+    S.score += pts * mult; S.bestCombo = Math.max(S.bestCombo, mult); k.st.maxCombo = S.bestCombo;
+    // tricks buy time, but less and less of it, so every run ends
+    if (sec) S.t += (sec *= Math.max(0.2, 1 - race.time / 400));
+    localEv('score', k, { pts: pts * mult, label, mult, sec: sec || 0 });
+  }
+
+  function startGlide(k, dist) {
+    if (!k.glide) { k.base = track.yAt(k.lastS); k.alt = Math.max(0, k.y - k.base); k.ringRun = 0; k.ringSeen = 0; k.st.flights++; }
+    k.glide = true; k.air = false; k.airT = 0; k.trick = 0; k.trickDone = false; k.trickN = 0;
+    k.glideD = Math.max(k.glideD, dist); k.vy = Math.max(k.vy, 14);
+    k.drifting = false; k.charge = 0; k.tier = 0; k.driftLock = true;
+    sfx('launch', k); localEv('launch', k);
+  }
+
+  function useVolt(k) {
+    if (k.volt < 1 || k.abT > 0 || k.spinT > 0 || k.finished) return;
+    const V = VOLTS[k.cs.id];
+    k.volt = 0; k.st.volts++;
+    net('volt', { k: k.id });
+    if (k.cs.id === 'arc') {
+      boost(k, 2.2);
+      for (const o of race.karts) {
+        if (o === k || o.gone || Math.abs(o.y - k.y) > 7) continue;
+        const dx = o.x - k.x, dz = o.z - k.z;
+        if (dx * dx + dz * dz < 20 * 20) { if (o.owned) hitKart(o, 'bolt', k); else net('hit', { t: o.id }); }
+      }
+      for (let i = race.traps.length - 1; i >= 0; i--) {
+        const t = race.traps[i], dx = t.x - k.x, dz = t.z - k.z;
+        if (dx * dx + dz * dz < 20 * 20) { race.traps.splice(i, 1); net('trapGone', { id: t.id }); }
+      }
+    } else {
+      k.ab = k.cs.id; k.abT = V.t;
+      if (k.ab === 'halo') startGlide(k, 210 * K);
+    }
+    sfx('volt_' + k.cs.id, k); localEv('volt', k, V);
+    score(k, 300, V.name);
+  }
+
   function boost(k, t) {
     k.boostT = Math.max(k.boostT, t);
     sfx('boost', k);
   }
 
-  function hitKart(k, kind) {
-    if (k.inv > 0 || k.finished) return;
+  function hitKart(k, kind, by) {
+    if (k.inv > 0 || k.finished || k.gone) return;
+    if (k.abT > 0 && (k.ab === 'wisp' || k.ab === 'bastion')) { k.inv = 0.4; localEv('blocked', k); return; }
     if (k.shield > 0) { k.shield = 0; k.inv = 1; sfx('shield_hit', k); localEv('blocked', k); return; }
     k.drifting = false; k.charge = 0; k.tier = 0; k.boostT = 0;
     if (kind === 'storm') { k.stormT = 2.6; k.speed *= 0.55; k.inv = 0.5; sfx('hit', k); }
     else { k.spinT = 1.2 * (1.15 - 0.15 * k.cs.mass); k.inv = 3.2; sfx('spinout', k); }   // heavy craft recover a bit sooner
+    k.st.hits++;
+    if (by) charge(by, 0.12);
     localEv('hit', k, kind);
   }
 
@@ -122,14 +216,14 @@ export function createRace(track, roster, authority, hooks, opts) {
     else if (it === 'overdrive') boost(k, 3.6);
     else if (it === 'aegis') { k.shield = 9; sfx('shield_on', k); }
     else if (it === 'bolt') {
-      const b = { id: k.id + ':' + (race.uid++), o: k.id, s: k.lastS + 3, lat: k.lat, life: 4, owned: true, x: k.x, z: k.z, h: k.h };
+      const b = { id: k.id + ':' + (race.uid++), o: k.id, s: k.lastS + 3, lat: k.lat, life: 4, owned: true, x: k.x, z: k.z, h: k.h, y: k.y };
       race.bolts.push(b);
-      net('bolt', { id: b.id, o: b.o, s: +b.s.toFixed(1), lat: +b.lat.toFixed(1) });
+      net('bolt', { id: b.id, o: b.o, s: +b.s.toFixed(1), lat: +b.lat.toFixed(1), y: +b.y.toFixed(1) });
       sfx('bolt_fire', k);
     } else if (it === 'trap') {
-      const t = { id: k.id + ':' + (race.uid++), o: k.id, age: 0, x: k.x - Math.sin(k.h) * 3.5, z: k.z - Math.cos(k.h) * 3.5, y: track.yAt(k.lastS - 3.5) };
+      const t = { id: k.id + ':' + (race.uid++), o: k.id, age: 0, x: k.x - Math.sin(k.h) * 3.5, z: k.z - Math.cos(k.h) * 3.5, y: k.glide ? k.y : track.yAt(k.lastS - 3.5) };
       race.traps.push(t);
-      net('trap', { id: t.id, o: t.o, x: +t.x.toFixed(1), z: +t.z.toFixed(1) });
+      net('trap', { id: t.id, o: t.o, x: +t.x.toFixed(1), z: +t.z.toFixed(1), y: +t.y.toFixed(1) });
       sfx('trap_drop', k);
     } else if (it === 'storm') {
       net('storm', { o: k.id, d: k.dist });
@@ -147,15 +241,36 @@ export function createRace(track, roster, authority, hooks, opts) {
     const tr = track, n = tr.n;
     k.aiT -= dt;
     if (k.aiT <= 0) { k.aiT = 2 + Math.random() * 3; k.aiLat = (Math.random() * 2 - 1) * tr.half * 0.6; }
+    // coming up to a launch gate: decide once per approach whether to fly or stay low
+    if (!k.glide) {
+      for (let g = 0; g < race.gates.length; g++) {
+        const G0 = race.gates[g]; let d = G0.s - k.lastS;
+        if (d < 0) d += tr.len;
+        if (d < 110) {
+          const key = g + k.lap * 10;
+          if (k.aiSky !== key && k.aiSky !== -2 - key) k.aiSky = Math.random() < 0.6 ? key : -2 - key;
+          k.aiLat = k.aiSky === key ? G0.lat : -G0.lat; k.aiT = 0.5;
+        }
+      }
+    }
+    // in the air: head for the next ring, a little sloppily
+    let climb = false, ringLat = null;
+    if (k.glide) {
+      let nr = null, nd = 90;
+      for (const q of race.rings) { let d = q.s - k.lastS; if (d < 0) d += tr.len; if (d > 1 && d < nd) { nd = d; nr = q; } }
+      if (nr) { ringLat = nr.lat + k.aiLat * 0.55; climb = k.y < nr.y + (k.vy > 2 ? -1.6 : 0.2); }
+      else climb = race.fly && k.alt < 5;
+    }
     const j = (k.idx + 6 + ((Math.max(0, k.speed) * 0.3) | 0)) % n;
-    const gx = tr.px[j] + tr.nx[j] * k.aiLat, gz = tr.pz[j] + tr.nz[j] * k.aiLat;
+    const aim = ringLat != null ? ringLat : k.aiLat;
+    const gx = tr.px[j] + tr.nx[j] * aim, gz = tr.pz[j] + tr.nz[j] * aim;
     const d = wrapAngle(Math.atan2(gx - k.x, gz - k.z) - k.h);
     let c = 0;
     const far = 10 + ((Math.max(0, k.speed) * 0.55) | 0);
     for (let q = 2; q < far; q += 2) c = Math.max(c, Math.abs(tr.curv[(k.idx + q) % n]));
     // fastest speed at which the craft can still follow the upcoming curvature with grip steering
-    const T = C.TURN * k.turnMul * k.cs.turn * 0.85;
-    const vmax = T / (c + T * 0.22 / C.MAX);
+    const T = C.TURN * K * k.turnMul * k.cs.turn * 0.85;
+    const vmax = T / (c + T * 0.22 / MAX);
     // rubber band against the best human
     let lead = -1e9;
     for (const o of race.karts) if (!o.ai && !o.gone) lead = Math.max(lead, o.dist);
@@ -171,7 +286,16 @@ export function createRace(track, roster, authority, hooks, opts) {
       }
       if (ok) { item = true; k.aiItemT = 0; }
     } else k.aiItemT = 0;
-    return { steer: clamp(-d * 2.6, -1, 1), accel: k.speed < vmax, brake: k.speed > vmax + 7, drift: false, item, launch: false };
+    // rivals earn Volt too, and spend it where it makes sense
+    let volt = false;
+    if (k.volt >= 1 && !k.finished) {
+      k.aiVoltT += dt;
+      let ok = k.aiVoltT > 1.5 + (k.slot % 3) && (c < 0.014 || k.cs.id === 'razor');
+      if (ok && (k.cs.id === 'arc' || k.cs.id === 'bastion') && k.aiVoltT < 10) ok = race.karts.some(o => o !== k && !o.gone && Math.abs(o.dist - k.dist) < 16);
+      if (ok && k.cs.id === 'halo' && k.glide && !race.fly) ok = false;
+      if (ok) { volt = true; k.aiVoltT = 0; }
+    }
+    return { steer: clamp(-d * 2.6, -1, 1), accel: k.speed < vmax, brake: !k.glide && k.speed > vmax + 7, drift: false, climb, item, volt, launch: false };
   }
 
   function stepOwned(k, inp, dt) {
@@ -180,6 +304,8 @@ export function createRace(track, roster, authority, hooks, opts) {
     k.shield = Math.max(0, k.shield - dt);
     k.stormT = Math.max(0, k.stormT - dt);
     k.padCd -= dt; k.wallCd -= dt; k.bumpCd -= dt;
+    if (k.abT > 0) { k.abT -= dt; if (k.abT <= 0) { k.abT = 0; if (k === race.local) sfx('volt_end', k); k.ab = ''; } }
+    if (k.ai) charge(k, 0.022 * dt);
     k.hop = Math.max(0, k.hop - dt * 4);
 
     if (k.spinT > 0) {
@@ -196,39 +322,49 @@ export function createRace(track, roster, authority, hooks, opts) {
       if (k.rollT <= 0) {
         const total = race.karts.length;
         k.item = pickItem(total > 1 ? (k.pos - 1) / (total - 1) : 0);
+        if (CHAOS) k.itemN = 2;
         if (k === race.local) sfx('item_ready', k);
       }
     }
     if (inp.item) useItem(k);
+    if (inp.volt) useVolt(k);
 
     // speed
-    k.offroad = Math.abs(k.lat) > tr.half + 0.3;
-    let top = C.MAX * k.topMul * k.cs.top, acc = C.ACC * k.cs.acc;
+    k.offroad = !k.glide && Math.abs(k.lat) > tr.half + 0.3;
+    let top = MAX * k.topMul * k.cs.top, acc = C.ACC * K * k.cs.acc;
+    if (k.glide) top *= 1.05;
+    if (k.abT > 0) { top *= VOLTS[k.ab].top; acc *= 2.4; if (k.ab === 'wisp') k.offroad = false; }
     if (k.boostT > 0) { k.boostT -= dt; top *= 1.3; acc *= 3.2; }
     else if (k.offroad) top *= 0.55;
     if (k.stormT > 0) top *= 0.6;
     if (k.slip) top *= 1.09;
     if (k.air) k.speed -= k.speed * 0.04 * dt;            // no traction in the air: just coast
-    else if (inp.brake) k.speed = Math.max(-14, k.speed - C.BRAKE * dt * (k.speed > 0 ? 1 : 0.35));
+    else if (inp.brake && !k.glide) k.speed = Math.max(-14, k.speed - C.BRAKE * dt * (k.speed > 0 ? 1 : 0.35));
     else if (inp.accel) {
       if (k.speed < top) k.speed += acc * (1 - k.speed / top) * dt + (k.speed < 0 ? 40 * dt : 0);
       else k.speed -= (k.speed - top) * Math.min(1, dt * (k.offroad ? 3.5 : 1.6));
     } else k.speed -= k.speed * 0.7 * dt;
 
     // drift
-    const sp01 = k.speed / C.MAX;
+    const sp01 = k.speed / MAX;
     if (!inp.drift) k.driftLock = false;
     if (!k.drifting) {
-      if (inp.drift && !k.driftLock && !k.air && Math.abs(k.steer) > 0.3 && sp01 > 0.45 && k.spinT <= 0) {
+      if (inp.drift && !k.driftLock && !k.air && !k.glide && Math.abs(k.steer) > 0.3 && sp01 > 0.45 && k.spinT <= 0) {
         k.drifting = true; k.driftDir = Math.sign(k.steer); k.charge = 0; k.tier = 0; k.hop = 1;
         sfx('drift_start', k);
       }
     } else if (!inp.drift || sp01 < 0.3 || k.spinT > 0) {
-      if (!inp.drift && k.tier > 0 && k.spinT <= 0) { boost(k, C.TIER_BOOST[k.tier]); localEv('miniboost', k, k.tier); }
+      if (!inp.drift && k.tier > 0 && k.spinT <= 0) {
+        boost(k, C.TIER_BOOST[k.tier]);
+        if (k.tier === 3) k.st.ultra++;
+        charge(k, [0, 0.07, 0.14, 0.24][k.tier]);
+        localEv('miniboost', k, k.tier);
+        score(k, k.tier * 100, ['', 'DRIFT', 'SUPER DRIFT', 'ULTRA DRIFT'][k.tier], k.tier * 0.5);
+      }
       if (inp.drift) k.driftLock = true;
       k.drifting = false; k.charge = 0; k.tier = 0;
     } else {
-      k.charge += dt * (1 + 0.55 * k.steer * k.driftDir) * (k.offroad ? 0.3 : 1) * k.cs.charge * (k.air ? 0 : 1);
+      k.charge += dt * (1 + 0.55 * k.steer * k.driftDir) * (k.offroad ? 0.3 : 1) * k.cs.charge * (k.air ? 0 : 1) * (k.ab === 'razor' ? 3.4 : 1);
       const t = k.charge > C.TIER[2] ? 3 : k.charge > C.TIER[1] ? 2 : k.charge > C.TIER[0] ? 1 : 0;
       if (t > k.tier) { k.tier = t; sfx('drift_tier' + t, k); }
     }
@@ -239,7 +375,7 @@ export function createRace(track, roster, authority, hooks, opts) {
     k.driftAmt += ((k.drifting ? 1 : 0) - k.driftAmt) * Math.min(1, dt * (k.drifting ? 4.5 : 7));
     // Drift never out-turns grip by much: inner steer = 1.05x grip max, neutral = 0.38x (a wide, lazy arc),
     // counter-steer = 0 (holds the line). With tilt, "drift + the tilt you already have" ≈ the corner you wanted.
-    const gripMax = C.TURN * k.turnMul * k.cs.turn * (1 - 0.22 * clamp(sp01, 0, 1));
+    const gripMax = C.TURN * K * k.turnMul * k.cs.turn * (1 - 0.22 * clamp(sp01, 0, 1));
     const grip = k.steer * gripMax;
     const sd = k.steer * k.driftDir;
     const arc = k.driftDir * gripMax * Math.max(0, sd >= 0 ? 0.38 + 0.67 * sd : 0.38 + 0.38 * sd);
@@ -247,7 +383,7 @@ export function createRace(track, roster, authority, hooks, opts) {
     turn *= clamp(k.speed / 10, -1, 1);
     if (k.air) turn *= 0.45;
     k.h = wrapAngle(k.h - turn * dt);
-    if (k.speed > 0 && !k.air) k.speed -= Math.abs(k.steer) * clamp(sp01, 0, 1) * 7 * (1 - k.driftAmt) * dt;
+    if (k.speed > 0 && !k.air && !k.glide) k.speed -= Math.abs(k.steer) * clamp(sp01, 0, 1) * 7 * (1 - k.driftAmt) * dt;
 
     // move (+ outward slide while drifting)
     const sh = Math.sin(k.h), ch = Math.cos(k.h);
@@ -259,10 +395,11 @@ export function createRace(track, roster, authority, hooks, opts) {
 
     // craft-to-craft bumps
     for (const o of race.karts) {
-      if (o === k || o.gone || Math.abs(k.y - o.y) > 2.5) continue;   // flying over someone is not a bump
+      if (o === k || o.gone || Math.abs(k.y - o.y) > 2.5 || k.ab === 'wisp' || o.ab === 'wisp') continue;   // flying over someone is not a bump
       const dx = k.x - o.x, dz = k.z - o.z, d2 = dx * dx + dz * dz, R = C.RADIUS * 2;
       if (d2 < R * R && d2 > 1e-4) {
         // heavier craft get shoved less and lose less speed (w = 1 for equal weights)
+        if (k.ab === 'bastion' && o.ab !== 'bastion') { if (o.owned) hitKart(o, 'bolt', k); else if (k.bumpCd <= 0) { k.bumpCd = 0.5; net('hit', { t: o.id }); } continue; }
         const w = 2 * o.cs.mass / (k.cs.mass + o.cs.mass);
         const d = Math.sqrt(d2), push = (R - d) * (o.owned ? 0.5 : 1) * w;
         k.x += dx / d * push; k.z += dz / d * push;
@@ -280,16 +417,21 @@ export function createRace(track, roster, authority, hooks, opts) {
       loc.lat = sg * W;
       const d = wrapAngle(k.h - tr.heading[i]);
       if (d * sg > 0 && k.speed > 0) {
-        const impact = Math.min(1, Math.abs(Math.sin(d)));
+        const impact = Math.min(1, Math.abs(Math.sin(d))) * (k.glide ? 0.35 : 1);   // the sky corridor is soft
         k.speed *= 1 - 0.45 * impact * Math.min(1, dt * 30);
         k.h = wrapAngle(k.h - d * Math.min(1, dt * 7 + impact * 0.25));
-        if (impact > 0.2 && k.wallCd <= 0) { k.wallCd = 0.45; k.speed *= 0.82; sfx('wall', k); localEv('wall', k); }
+        if (impact > 0.2 && k.wallCd <= 0) { k.wallCd = 0.45; k.speed *= 0.82; sfx('wall', k); localEv('wall', k);
+          if (race.stunt && k === race.local && race.stunt.chain > 1) { race.stunt.chain = 0; localEv('comboEnd', k); }
+        }
       }
     }
     k.idx = loc.i; k.lat = loc.lat;
     let ds = loc.s - k.lastS;
     if (ds < -tr.len / 2) ds += tr.len; else if (ds > tr.len / 2) ds -= tr.len;
+    const prevS = k.lastS;
     k.lastS = loc.s; k.dist += ds;
+    if (ds > 0) crossings(k, prevS, ds);
+    if (k.glide) k.glideD -= Math.max(0, ds);
     k.wrongWay = k.speed > 6 && Math.cos(k.h - tr.heading[k.idx]) < -0.25;
     stepVertical(k, inp, dt);
 
@@ -300,7 +442,7 @@ export function createRace(track, roster, authority, hooks, opts) {
       const i = k.idx;
       k.x = tr.px[i]; k.z = tr.pz[i]; k.h = tr.heading[i]; k.lat = 0;
       k.speed = 12; k.drifting = false; k.driftAmt = 0; k.charge = 0; k.tier = 0;
-      k.y = tr.y[i]; k.vy = 0; k.air = false; k.trick = 0;
+      k.y = tr.y[i] + (FLY ? 4 : 0); k.base = tr.y[i]; k.alt = FLY ? 4 : 0; k.glide = FLY; k.vy = 0; k.air = false; k.trick = 0;
       k.inv = Math.max(k.inv, 1.5); k.stuckT = 0; k.yawVis = 0;
       localEv('respawn', k);
     }
@@ -311,6 +453,7 @@ export function createRace(track, roster, authority, hooks, opts) {
       k.lapStart = race.time;
       const isBest = k.bestLap == null || lt < k.bestLap;
       if (!k.finished) { k.lapTimes.push(lt); if (isBest) k.bestLap = lt; }
+      if (race.stunt) score(k, 500, 'LAP ' + lap, 12);
       if (lap >= race.laps && !k.finished) {
         k.finished = true; k.finishTime = race.time; k.ai = true; k.aiBase = 0.8; k.turnMul = 1.25;
         k.drifting = false; k.item = null; k.itemN = 0;
@@ -323,26 +466,26 @@ export function createRace(track, roster, authority, hooks, opts) {
     // boost pads, item boxes, traps
     for (const p of race.pads) {
       const dx = k.x - p.x, dz = k.z - p.z;
-      if (dx * dx + dz * dz < 12 && k.padCd <= 0 && !k.air) { k.padCd = 1; boost(k, 1.0); }
+      if (dx * dx + dz * dz < 12 && k.padCd <= 0 && !k.air && (!k.glide || k.alt < 3)) { k.padCd = 1; boost(k, 1.0); score(k, 50, 'PAD'); }
     }
     if (!k.item && k.rollT <= 0 && !k.finished) {
       for (const b of race.boxes) {
-        if (b.t > 0 || Math.abs(k.y - (b.y || 0)) > 3) continue;
+        if (b.t > 0 || Math.abs(k.y - b.y) > 3.5) continue;
         const dx = k.x - b.x, dz = k.z - b.z;
-        if (dx * dx + dz * dz < 8.5) { b.t = 5; k.rollT = 1.3; sfx('item_pick', k); break; }
+        if (dx * dx + dz * dz < 8.5) { b.t = CHAOS ? 1.5 : 5; k.rollT = CHAOS ? 0.6 : 1.3; sfx('item_pick', k); break; }
       }
     }
     for (let i = race.traps.length - 1; i >= 0; i--) {
       const t = race.traps[i];
       if (t.age < (t.o === k.id ? 1.2 : 0.4)) continue;
       const dx = k.x - t.x, dz = k.z - t.z;
-      if (dx * dx + dz * dz < 6) { race.traps.splice(i, 1); net('trapGone', { id: t.id }); hitKart(k, 'trap'); }
+      if (dx * dx + dz * dz < 6 && Math.abs(k.y - t.y) < 3) { race.traps.splice(i, 1); net('trapGone', { id: t.id }); hitKart(k, 'trap'); }
     }
 
     // slipstream
     let drafting = false;
     for (const o of race.karts) {
-      if (o === k || o.gone || o.speed < 22) continue;
+      if (o === k || o.gone || o.speed < 22 || Math.abs(o.y - k.y) > 4) continue;
       const dx = o.x - k.x, dz = o.z - k.z;
       const f = dx * sh + dz * ch, s = dx * ch - dz * sh;
       if (f > 3 && f < 17 && Math.abs(s) < 2.6) drafting = true;
@@ -351,6 +494,7 @@ export function createRace(track, roster, authority, hooks, opts) {
     const slip = k.slipAcc > 1.1;
     if (slip && !k.slip && k === race.local) sfx('slipstream', k);
     k.slip = slip;
+    if (slip) charge(k, 0.05 * dt);
 
     // visuals
     const da = k.driftAmt;
@@ -359,11 +503,57 @@ export function createRace(track, roster, authority, hooks, opts) {
     k.lean += ((k.driftDir * 0.28 * da + k.steer * 0.22 * (1 - da)) * clamp(sp01, 0, 1) - k.lean) * Math.min(1, dt * 7);
   }
 
+  // Launch gates and rings are planes across the track: test the moment a craft's distance passes them.
+  function crossings(k, prevS, ds) {
+    const L = track.len, passed = s => { const d = (((s - prevS) % L) + L) % L; return d > 0 && d <= ds; };
+    for (const g of race.gates) {
+      if (passed(g.s) && !k.glide && k.speed > 12 && Math.abs(k.lat - g.lat) < g.w / 2 + 0.6) startGlide(k, g.len);
+    }
+    if (!k.glide && !k.air) return;
+    for (const q of race.rings) {
+      if (!passed(q.s)) continue;
+      k.ringSeen++;
+      if (Math.abs(k.lat - q.lat) < C.RING_R && Math.abs(k.y - q.y) < C.RING_R) {
+        k.ringRun++; k.st.rings++;
+        boost(k, q.gold ? 1.3 : 0.5);
+        charge(k, q.gold ? 0.14 : 0.05);
+        if (k === race.local) q.hit = 1;
+        if (k !== race.local) sfx('ring', k); localEv('ring', k, { run: k.ringRun, gold: q.gold, q });
+        score(k, q.gold ? 300 : 100, q.gold ? 'GOLD RING' : 'RING', q.gold ? 1.5 : 0.5);
+      } else k.ringRun = 0;
+    }
+  }
+
+  // Wings out: hold Drift (or Up) to climb, let go to glide down, Brake to dive. Diving buys speed, climbing costs it.
+  // Height is kept relative to a smoothed road level, so hills roll by underneath without jerking the craft.
+  function stepGlide(k, inp, dt, ry) {
+    k.airT += dt; k.st.air += dt;
+    const folding = k.glideD <= 0;
+    let vt = k.spinT > 0 ? -7 : folding ? -13 : inp.brake ? C.DIVE : (inp.drift || inp.climb) ? C.CLIMB : C.SINK;
+    if (k.alt > C.CEIL && vt > 0) vt = (C.CEIL - k.alt) * 2;
+    k.vy += (vt - k.vy) * Math.min(1, dt * 3.4);
+    k.base += (ry - k.base) * Math.min(1, dt * 5);
+    k.alt += k.vy * dt;
+    k.y = k.base + k.alt;
+    if (k.speed > 8 && k.abT <= 0) k.speed -= k.vy * 0.28 * dt;
+    if (FLY) {
+      if (k.y < ry + 1.3) { k.y = ry + 1.3; k.alt = k.y - k.base; k.vy = Math.max(k.vy, 0); }   // ground effect: never touches down
+    } else if (k.y <= ry) {
+      const run = k.ringRun, clean = k.ringSeen > 2 && run >= k.ringSeen;
+      k.y = ry; k.alt = 0; k.vy = 0; k.glide = false; k.glideD = 0; k.prevDrift = !!inp.drift; k.driftLock = !!inp.drift;
+      if (clean) { boost(k, 1.6); charge(k, 0.15); sfx('trick_land', k); localEv('perfect', k, run); score(k, 800, 'PERFECT FLIGHT', 3); }
+      else sfx('land', k);
+      localEv('land', k, 0.6);
+    }
+    k.pitch += (Math.atan2(k.vy, Math.max(14, k.speed)) * 0.9 - k.pitch) * Math.min(1, dt * 6);
+  }
+
   // Height: follow the road; leave it when the road falls away faster than gravity (ramp lips);
   // in the air a fresh Drift press starts a trick roll — land it complete for a boost, land mid-roll and you wobble.
   function stepVertical(k, inp, dt) {
     const tr = track;
     const ry = tr.yAt(k.lastS);
+    if (k.glide) { stepGlide(k, inp, dt, ry); return; }
     const fwd = Math.cos(k.h - tr.heading[k.idx]);
     const rs = tr.slopeAt(k.lastS) * fwd;
     const vRoad = k.speed * rs;
@@ -372,11 +562,11 @@ export function createRace(track, roster, authority, hooks, opts) {
     if (!k.air) {
       // k.vy = the vertical speed we actually had following the road last step (not a smoothed slope,
       // which would flatten a ramp lip). If the road now falls away below our ballistic path, we fly.
-      const yb = k.y + k.vy * dt - 0.5 * C.G * dt * dt;
+      const yb = k.y + k.vy * dt - 0.5 * G * dt * dt;
       if (yb > ry + 0.05 && k.speed > 12 && k.vy > 2) {
-        k.air = true; k.airT = 0; k.trick = 0; k.trickDone = false;
+        k.air = true; k.airT = 0; k.trick = 0; k.trickDone = false; k.trickN = 0;
         k.vy = Math.min(k.vy, 16);
-        k.aiTrick = k.ai && (2 * k.vy / C.G) > 0.55 && Math.random() < 0.65;
+        k.aiTrick = k.ai && (2 * k.vy / G) > 0.55 && Math.random() < 0.65;
         sfx('jump', k); localEv('jump', k);
       } else {
         k.vy = clamp((ry - k.y) / Math.max(dt, 1e-3), -30, 30);
@@ -386,26 +576,32 @@ export function createRace(track, roster, authority, hooks, opts) {
     }
     if (k.air) {
       k.airT += dt;
-      k.vy -= C.G * dt;
+      k.vy -= G * dt;
       k.y += k.vy * dt;
-      const wantTrick = k.ai ? (k.aiTrick && k.airT > 0.06) : press;
-      if (wantTrick && k.trick === 0 && !k.trickDone && k.spinT <= 0) {
+      const wantTrick = k.ai ? (k.aiTrick && k.airT > 0.06 && !k.trickDone) : press;
+      // steer picks the trick (left / right roll, straight = flip); each finished one can be chained into the next
+      if (wantTrick && k.trick === 0 && k.spinT <= 0) {
+        k.trickDir = k.ai ? (k.slot & 1 ? 1 : -1) : k.steer > 0.3 ? 1 : k.steer < -0.3 ? -1 : 0;
+        k.trickKind = k.trickDir ? 0 : 1;
         k.trick = 0.001; k.driftLock = true;
         if (k.drifting) { k.drifting = false; k.charge = 0; k.tier = 0; }
         sfx('trick', k);
       }
       if (k.trick > 0) {
         k.trick += dt / C.TRICK_T;
-        if (k.trick >= 1) { k.trick = 0; k.trickDone = true; }
+        if (k.trick >= 1) { k.trick = 0; k.trickDone = true; k.trickN++; }
       }
       if (k.y <= ry) {
         const airT = k.airT;
         k.y = ry; k.air = false; k.vy = Math.max(0, vRoad);
         if (k.trick > 0) {           // botched: still rolling when you touched down
           k.trick = 0; k.speed *= 0.72; k.spinT = Math.max(k.spinT, 0.35);
+          if (race.stunt && k === race.local) race.stunt.chain = 0;
           sfx('land', k); localEv('trickFail', k);
         } else if (k.trickDone) {
-          boost(k, 0.9); sfx('trick_land', k); localEv('trick', k);
+          boost(k, 0.9 + 0.5 * (k.trickN - 1)); sfx('trick_land', k); localEv('trick', k, k.trickN);
+          k.st.tricks += k.trickN; charge(k, 0.14 * k.trickN);
+          score(k, 300 * k.trickN * k.trickN, k.trickN > 1 ? k.trickN + 'x TRICK' : k.trickKind ? 'FLIP' : 'ROLL', 1.5 * k.trickN);
         } else { sfx('land', k); }
         k.trickDone = false;
         localEv('land', k, airT);
@@ -432,7 +628,8 @@ export function createRace(track, roster, authority, hooks, opts) {
     const ty = n.y != null ? n.y : track.yAt(loc.s);
     k.y += (ty - k.y) * a;
     const rs = track.slopeAt(loc.s) * Math.cos(k.h - track.heading[k.idx]);
-    k.pitch += ((k.air ? 0.15 : Math.atan(rs)) - k.pitch) * Math.min(1, dt * 6);
+    k.alt = Math.max(0, k.y - track.yAt(loc.s));
+    k.pitch += ((k.air || k.glide ? 0.12 : Math.atan(rs)) - k.pitch) * Math.min(1, dt * 6);
   }
 
   function stepBolts(dt) {
@@ -448,6 +645,8 @@ export function createRace(track, roster, authority, hooks, opts) {
         if (d > -3 && d < best) { best = d; tgt = k; }
       }
       if (tgt) b.lat += clamp(tgt.lat - b.lat, -22 * dt, 22 * dt);
+      const by = tgt && best < 45 ? tgt.y : track.yAt(b.s);
+      b.y += clamp(by - b.y, -26 * dt, 26 * dt);
       const p = track.posAt(b.s, b.lat);
       b.x = p.x; b.z = p.z; b.h = p.h;
       let dead = b.life <= 0;
@@ -455,8 +654,8 @@ export function createRace(track, roster, authority, hooks, opts) {
         for (const k of race.karts) {
           if (k.id === b.o || k.gone) continue;
           const dx = k.x - b.x, dz = k.z - b.z;
-          if (dx * dx + dz * dz < 9) {
-            if (k.owned) hitKart(k, 'bolt'); else net('hit', { t: k.id });
+          if (dx * dx + dz * dz < 9 && Math.abs(k.y - b.y) < 3.5) {
+            if (k.owned) hitKart(k, 'bolt', byId(b.o)); else net('hit', { t: k.id });
             dead = true; net('boltEnd', { id: b.id });
             break;
           }
@@ -504,6 +703,7 @@ export function createRace(track, roster, authority, hooks, opts) {
       if (race.countT <= 0) {
         race.state = 'run';
         localEv('count', null, 0);
+        for (const o of race.karts) if (o.glide && o.owned) o.vy = 6;
         if (k && k.launchAt >= 0 && k.launchAt < 0.5) { boost(k, 1.4); localEv('rocket', k); }
         for (const o of race.karts) if (o.owned && o.ai && Math.random() < 0.4) o.boostT = 1;
       }
@@ -512,6 +712,18 @@ export function createRace(track, roster, authority, hooks, opts) {
     race.time += dt;
     for (const b of race.boxes) if (b.t > 0) b.t -= dt;
     for (const t of race.traps) t.age += dt;
+    for (const q of race.rings) if (q.hit > 0) q.hit = Math.max(0, q.hit - dt * 0.6);
+    if (race.stunt && race.local && !race.local.finished) {
+      const S = race.stunt, was = S.t;
+      S.t = Math.max(0, S.t - dt);
+      if (S.chain > 0) { S.comboT -= dt; if (S.comboT <= 0) { if (S.chain > 1) localEv('comboEnd', race.local); S.chain = 0; } }
+      if (S.t < 5 && S.t > 0 && Math.ceil(S.t) !== Math.ceil(was)) sfx('count_beep', race.local);
+      if (S.t <= 0) {
+        const k = race.local;
+        k.finished = true; k.finishTime = race.time; k.ai = true; k.aiBase = 0.8; k.turnMul = 1.25; k.drifting = false; k.item = null; k.itemN = 0;
+        localEv('timeup', k);
+      }
+    }
     for (const k of race.karts) {
       if (k.gone) continue;
       if (k.owned) stepOwned(k, k.ai ? aiInput(k, dt) : inp, dt);
@@ -520,7 +732,7 @@ export function createRace(track, roster, authority, hooks, opts) {
     stepBolts(dt);
     const prev = race.local ? race.local.pos : 0;
     rank();
-    if (race.local && prev && race.local.pos < prev && !race.local.finished) localEv('overtake', race.local);
+    if (race.local && prev && race.local.pos < prev && !race.local.finished) { charge(race.local, 0.05); localEv('overtake', race.local); }
   };
 
   // ---- network ----
@@ -529,7 +741,8 @@ export function createRace(track, roster, authority, hooks, opts) {
     for (const k of race.karts) {
       if (!k.owned) continue;
       const f = (k.drifting ? 1 : 0) | (k.boostT > 0 ? 2 : 0) | (k.spinT > 0 ? 4 : 0) | (k.shield > 0 ? 8 : 0)
-        | (k.air ? 16 : 0) | (k.stormT > 0 ? 32 : 0) | (k.driftDir > 0 ? 64 : 0) | (k.tier << 8);
+        | (k.air ? 16 : 0) | (k.stormT > 0 ? 32 : 0) | (k.driftDir > 0 ? 64 : 0) | (k.tier << 8)
+        | (k.glide ? 1024 : 0) | (k.abT > 0 ? 2048 : 0) | (k.trickKind ? 4096 : 0);
       out.push([k.id, +k.x.toFixed(2), +k.z.toFixed(2), +k.h.toFixed(3), +k.speed.toFixed(1), f, +k.dist.toFixed(1), +k.y.toFixed(2), +k.trick.toFixed(2)]);
     }
     return out;
@@ -544,7 +757,8 @@ export function createRace(track, roster, authority, hooks, opts) {
       k.net = { x: e[1], z: e[2], h: e[3], sp: e[4], y: typeof e[7] === 'number' ? e[7] : null };
       k.trick = typeof e[8] === 'number' ? e[8] : 0;
       const f = e[5];
-      k.air = !!(f & 16);
+      k.air = !!(f & 16); k.glide = !!(f & 1024); k.trickKind = (f & 4096) ? 1 : 0;
+      k.abT = (f & 2048) ? 0.2 : 0; k.ab = k.abT ? k.cs.id : '';
       k.drifting = !!(f & 1); k.boostT = (f & 2) ? 0.2 : 0; k.spinT = (f & 4) ? 0.2 : 0;
       k.shield = (f & 8) ? 1 : 0; k.stormT = (f & 32) ? 0.2 : 0; k.driftDir = (f & 64) ? 1 : -1; k.tier = (f >> 8) & 3;
       k.dist = e[6];
@@ -553,9 +767,10 @@ export function createRace(track, roster, authority, hooks, opts) {
 
   race.applyEvent = (from, type, d) => {
     if (!d) d = {};
-    if (type === 'bolt') race.bolts.push({ id: d.id, o: d.o, s: d.s, lat: d.lat, life: 4, owned: false, x: 0, z: 0, h: 0 });
+    if (type === 'bolt') race.bolts.push({ id: d.id, o: d.o, s: d.s, lat: d.lat, life: 4, owned: false, x: 0, z: 0, h: 0, y: typeof d.y === 'number' ? d.y : track.yAt(d.s || 0) });
+    else if (type === 'volt') { const k = byId(d.k); if (k) { sfx('volt_' + k.cs.id, k); localEv('volt', k, VOLTS[k.cs.id]); } }
     else if (type === 'boltEnd') { const i = race.bolts.findIndex(b => b.id === d.id); if (i >= 0) race.bolts.splice(i, 1); }
-    else if (type === 'trap') { track.locate(d.x, d.z, -1, loc); race.traps.push({ id: d.id, o: d.o, x: d.x, z: d.z, y: track.yAt(loc.s), age: 0 }); }
+    else if (type === 'trap') { track.locate(d.x, d.z, -1, loc); race.traps.push({ id: d.id, o: d.o, x: d.x, z: d.z, y: typeof d.y === 'number' ? d.y : track.yAt(loc.s), age: 0 }); }
     else if (type === 'trapGone') { const i = race.traps.findIndex(t => t.id === d.id); if (i >= 0) race.traps.splice(i, 1); }
     else if (type === 'hit') { const k = byId(d.t); if (k && k.owned) hitKart(k, 'bolt'); }
     else if (type === 'storm') applyStorm(d.o, d.d);

@@ -3,10 +3,14 @@
 
 const LS_SETTINGS = 'voltline.settings';
 const LS_NAME = 'voltline.name';
-const SCREENS = ['title', 'join', 'lobby', 'hud', 'results', 'loading', 'studio', 'replay'];
-const MODES = ['race', 'trial', 'gp', 'ko', 'daily'];
-const MODE_TITLES = { race: 'Race', trial: 'Time Trial', gp: 'Grand Prix', ko: 'Knockout', daily: 'Daily Challenge' };
+const SCREENS = ['title', 'join', 'lobby', 'hud', 'results', 'loading', 'studio', 'replay', 'tour'];
+const MODES = ['tour', 'race', 'sky', 'stunt', 'gp', 'ko', 'trial', 'daily'];
+const MODE_TITLES = { tour: 'Volt Tour', race: 'Race', sky: 'Sky Race', stunt: 'Stunt Run', trial: 'Time Trial', gp: 'Grand Prix', ko: 'Knockout', daily: 'Daily Challenge' };
+const LS_MODE = 'voltline.mode';
 const MODE_CAP = {
+  tour: ['Clear goals, earn stars and new trails', '全20ミッション'],
+  sky: ['Fly the whole course through rings', '全編飛行のリングレース'],
+  stunt: ['Chain tricks. Every trick adds time', '技で時間を延ばす'],
   race: ['Race rivals over the laps, items on', 'ライバルと周回レース'],
   trial: ['Solo against the clock and your ghost', 'ゴーストとタイムアタック'],
   gp: ['4 races from this course, points add up', 'このコースから4レース'],
@@ -15,9 +19,17 @@ const MODE_CAP = {
 };
 const ITEMS = ['surge', 'bolt', 'trap', 'aegis', 'overdrive', 'storm'];
 const ITEM_NAMES = { surge: 'Surge', bolt: 'Bolt', trap: 'Trap', aegis: 'Aegis', overdrive: 'Overdrive', storm: 'Storm' };
-const RESULT_COLS = ['time', 'best', 'points', 'total'];
-const COL_HEAD = { time: 'Time', best: 'Best Lap', points: 'Pts', total: 'Total' };
-const COL_W = { time: 'var(--cw-t)', best: 'var(--cw-t)', points: 'var(--cw-p)', total: 'var(--cw-p)' };
+const RESULT_COLS = ['time', 'best', 'points', 'total', 'score', 'combo'];
+const COL_HEAD = { time: 'Time', best: 'Best Lap', points: 'Pts', total: 'Total', score: 'Score', combo: 'Combo' };
+const COL_W = { time: 'var(--cw-t)', best: 'var(--cw-t)', points: 'var(--cw-p)', total: 'var(--cw-p)', score: 'var(--cw-t)', combo: 'var(--cw-t)' };
+const RULE_DEF = { cls: 'pro', items: 'on', grav: 'normal', flight: 'gates' };
+const RULE_VALS = { cls: ['club', 'pro', 'volt'], items: ['on', 'off', 'chaos'], grav: ['normal', 'low'], flight: ['gates', 'off', 'all'] };
+const RULE_TXT = { cls: { club: 'Club', volt: 'Volt' }, items: { off: 'No items', chaos: 'Chaos' }, grav: { low: 'Low-G' }, flight: { off: 'Ground', all: 'Sky' } };
+function rulesText(q) {
+  const out = [];
+  for (const k in RULE_TXT) if (q && RULE_TXT[k][q[k]]) out.push(RULE_TXT[k][q[k]]);
+  return out;
+}
 const SLOT_COLORS = ['#0a84ff', '#ff9f0a', '#30d158', '#bf5af2'];
 const ISLAND_W = 210; // collapsed island width, keep in sync with CSS
 const TAU = Math.PI * 2;
@@ -71,6 +83,17 @@ const G = {
   close: ic('<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>', 2.2),
   replay: ic('<path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3"/><path d="M4.5 4.5v4.2h4.2"/><path d="M10.6 9.4v5.2l4.2-2.6Z" fill="currentColor"/>', 1.9),
   cal: ic('<rect x="4" y="5.5" width="16" height="14.5" rx="3"/><path d="M4 10h16M8.5 3.5v4M15.5 3.5v4"/>', 2),
+  star: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 2.8l2.8 5.9 6.4.8-4.7 4.4 1.2 6.4L12 17.2l-5.7 3.1 1.2-6.4L2.8 9.5l6.4-.8Z" fill="currentColor"/></svg>',
+  volt: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M13.6 2.5 5 13.6h5.6L9.4 21.5 19 9.8h-6.1Z" fill="currentColor"/></svg>',
+  lock: ic('<rect x="5.5" y="10.5" width="13" height="9.5" rx="2.6"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/>', 2),
+  tune: ic('<path d="M4 7.5h9M17.5 7.5H20M4 16.5h2.5M11 16.5h9"/><circle cx="15.2" cy="7.5" r="2.2"/><circle cx="8.8" cy="16.5" r="2.2"/>', 2),
+  mTour: ic('<path d="M6 20.5V4"/><path d="M6 4.8h11.5l-2.4 3.7 2.4 3.7H6"/>', 2),
+  mRace: ic('<path d="M4.5 19.5 9 5M19.5 19.5 15 5M12 5.5v2.6M12 11v2.6M12 16.5v2.6"/>', 2),
+  mSky: ic('<path d="M12 6.5 21 16l-9-3.2L3 16Z"/><path d="M12 12.8v5.4"/>', 2),
+  mStunt: ic('<path d="M5 14.5A7.5 7.5 0 1 1 12 19.5"/><path d="M8.8 16.4 12 19.5l-3.2 3"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/>', 2),
+  mGp: ic('<path d="M7.5 4.5h9v4.8a4.5 4.5 0 0 1-9 0Z"/><path d="M7.5 6H4.2c0 3 1.3 4.6 3.6 4.9M16.5 6h3.3c0 3-1.3 4.6-3.6 4.9M12 14v3.5M8.5 20h7"/>', 1.9),
+  mKo: ic('<circle cx="12" cy="12" r="7.5"/><path d="M12 2.5v4M12 17.5v4M2.5 12h4M17.5 12h4"/>', 1.9),
+  mTrial: ic('<circle cx="12" cy="13.5" r="7"/><path d="M12 13.5V9.6M9.8 3.2h4.4M17.6 7.2l1.4-1.4"/>', 2),
   loop: ic('<path d="M7.2 17.8C4 15.6 3.4 11 6.2 8.1c2.9-2.9 7.8-2.7 10.6.4 2.5 2.7 2.1 6.8-.8 8.9"/><path d="M13.6 15.4l2.5 2.2 2.4-2.4"/>', 1.5)
 };
 
@@ -172,6 +195,8 @@ function fmtDelta(ms) {
   return sign + (Math.abs(ms) / 1000).toFixed(2);
 }
 
+function fmtScore(n) { return Math.round(n).toLocaleString('en-US'); }
+
 function ordinal(n) {
   const h = n % 100;
   if (h >= 11 && h <= 13) return 'th';
@@ -190,6 +215,7 @@ function normTrack(t) {
     points: Array.isArray(t.points) ? t.points : [],
     bestMs: isNum(t.bestMs) ? t.bestMs : null,
     bestLapMs: isNum(t.bestLapMs) ? t.bestLapMs : null,
+    bestScore: isNum(t.bestScore) ? t.bestScore : null,
     custom: !!t.custom
   };
 }
@@ -201,6 +227,7 @@ function defaultSettings(isTouch) {
     sensitivity: 1,
     laps: 3,
     difficulty: 'normal',
+    cls: RULE_DEF.cls, items: RULE_DEF.items, grav: RULE_DEF.grav, flight: RULE_DEF.flight,
     ghost: true,
     haptics: true,
     master: 0.9,
@@ -225,6 +252,7 @@ function loadSettings(isTouch) {
         const laps = Number(s.laps);
         if ([1, 2, 3, 5].indexOf(laps) >= 0) d.laps = laps;
         if (['easy', 'normal', 'hard'].indexOf(s.difficulty) >= 0) d.difficulty = s.difficulty;
+        for (const k in RULE_VALS) if (RULE_VALS[k].indexOf(s[k]) >= 0) d[k] = s[k];
         d.master = clampNum(s.master, d.master, 0, 1);
         d.music = clampNum(s.music, d.music, 0, 1);
         d.sfx = clampNum(s.sfx, d.sfx, 0, 1);
@@ -264,7 +292,8 @@ function normCraft(c) {
     id: id,
     name: c.name !== null && c.name !== undefined && c.name !== '' ? String(c.name) : id,
     sub: c.sub !== null && c.sub !== undefined ? String(c.sub) : '',
-    stats: stats
+    stats: stats,
+    volt: c.volt && typeof c.volt === 'object' ? { name: str(c.volt.name), jp: str(c.volt.jp) } : null
   };
 }
 
@@ -365,7 +394,8 @@ export function createUI(root, handlers) {
     ['Steer', isTouch ? 'Tilt your device' : 'Arrow keys or A / D', '傾けて操作'],
     ['Drift', 'Hold in corners, release to boost', '溜めて離すと加速'],
     ['Items', isTouch ? 'Grab pods, tap to use' : 'Grab pods, Shift / E to use', 'アイテム'],
-    ['Slipstream', 'Tail a rival to gain speed', '後ろに付いて加速']
+    ['Fly', 'Hit a blue gate, hold Drift to climb', '青いゲートで空へ'],
+    ['Volt', isTouch ? 'Fill the gauge, tap the Volt button' : 'Fill the gauge, press Q', '必殺技']
   ].map(function (r) {
     return '<li><b>' + r[0] + '</b><span>' + r[1] + ' <span class="jp">' + r[2] + '</span></span></li>';
   }).join('');
@@ -382,12 +412,17 @@ export function createUI(root, handlers) {
           '<button type="button" class="icon-btn glass b-set" aria-label="Settings" title="Settings">' + G.gear + '</button>' +
         '</div>' +
         craftBtnHTML('glass b-craft', 'Craft', '機体') +
+        '<div class="lvl" aria-label="Pilot level"><span class="lvl-n">Lv 1</span><span class="lvl-bar"><i></i></span><span class="lvl-s">' + G.star + '<b>0</b></span></div>' +
         '<button type="button" class="craft-btn glass b-studio">' + G.pencil +
           '<span class="cb-lab">Course Studio<span class="jp">コース作成</span></span><span class="cb-name"></span>' + G.chevR + '</button>' +
       '</section>' +
       '<section class="t-panel glass">' +
-        segHTML('mode', [['race', 'Race', 'レース'], ['trial', 'Trial', 'タイム'], ['gp', 'GP', 'グランプリ'],
-          ['ko', 'KO', 'ノックアウト'], ['daily', 'Daily', 'デイリー']], 'seg-mode') +
+        '<div class="modes" role="radiogroup" aria-label="Mode">' +
+          [['tour', 'Tour', 'ツアー', G.mTour], ['race', 'Race', 'レース', G.mRace], ['sky', 'Sky', '空中レース', G.mSky], ['stunt', 'Stunt', 'スタント', G.mStunt],
+            ['gp', 'GP', 'グランプリ', G.mGp], ['ko', 'KO', '脱落戦', G.mKo], ['trial', 'Trial', 'タイム', G.mTrial], ['daily', 'Daily', 'デイリー', G.cal]].map(function (m) {
+            return '<button type="button" class="md" role="radio" aria-checked="false" data-val="' + m[0] + '">' + m[3] +
+              '<span class="md-t"><b>' + m[1] + '</b><small>' + m[2] + '</small></span></button>';
+          }).join('') + '</div>' +
         '<div class="trk-slot">' +
           '<div class="trk-card">' +
             '<button type="button" class="chev b-prev" aria-label="Previous course">' + G.chevL + '</button>' +
@@ -395,7 +430,7 @@ export function createUI(root, handlers) {
             '<div class="trk-info">' +
               '<div class="trk-name">—</div>' +
               '<div class="trk-srow"><span class="tag tag-custom">Custom<span class="jp">自作</span></span><span class="trk-sub"></span></div>' +
-              '<div class="trk-best">Best<b class="trk-best-v">—</b></div>' +
+              '<div class="trk-best"><span class="trk-best-l">Best</span><b class="trk-best-v">—</b></div>' +
             '</div>' +
             '<button type="button" class="chev b-next" aria-label="Next course">' + G.chevR + '</button>' +
           '</div>' +
@@ -407,6 +442,10 @@ export function createUI(root, handlers) {
               '<div class="dly-craft"></div>' +
               '<div class="dly-best"></div>' +
             '</div>' +
+          '</div>' +
+          '<div class="tour-card">' +
+            '<div class="tc-ring"><span>' + G.star + '</span><b class="tc-stars">0</b><small class="tc-max">/ 60</small></div>' +
+            '<div class="tc-info"><div class="tc-h">Next mission<span class="jp">次のミッション</span></div><div class="tc-n">—</div><div class="tc-s"></div></div>' +
           '</div>' +
           '<div class="gp-card">' +
             '<div class="gp-info"><div class="gp-name">Grand Prix</div>' +
@@ -420,11 +459,13 @@ export function createUI(root, handlers) {
             '<span>Mirror</span><small>ミラー</small><span class="mini-sw" aria-hidden="true"><i></i></span></button>' +
           '<button type="button" class="chip-tg chip-edit b-edit hide" aria-label="Edit course">' + G.pencil +
             '<span>Edit</span><small>編集</small></button>' +
+          '<button type="button" class="chip-tg chip-rules b-rules" aria-label="Race rules">' + G.tune +
+            '<span class="rl-t">Rules</span><small class="rl-s">ルール</small></button>' +
         '</div>' +
-        '<button type="button" class="btn btn-primary btn-lg b-play" data-autofocus>' + G.play + '<span>Play</span></button>' +
-        '<div class="btn-row">' +
-          '<button type="button" class="btn btn-secondary b-host">' + G.host + '<span>Host</span><small>オンライン</small></button>' +
-          '<button type="button" class="btn btn-secondary b-join">' + G.join + '<span>Join</span><small>参加</small></button>' +
+        '<div class="play-row">' +
+          '<button type="button" class="btn btn-primary btn-lg b-play" data-autofocus>' + G.play + '<span>Play</span></button>' +
+          '<button type="button" class="btn btn-secondary btn-stack b-host">' + G.host + '<span>Host</span></button>' +
+          '<button type="button" class="btn btn-secondary btn-stack b-join">' + G.join + '<span>Join</span></button>' +
         '</div>' +
       '</section>' +
     '</div>');
@@ -449,7 +490,7 @@ export function createUI(root, handlers) {
           '<button type="button" class="btn btn-secondary btn-sm b-copy">' + G.copy + '<span>Copy</span></button>' +
           '<button type="button" class="btn btn-secondary btn-sm b-share">' + G.share + '<span>Share</span></button>' +
         '</div>' +
-        '<div class="eyebrow lb-eyebrow"><span>Course<span class="jp">コース</span></span><span class="lb-laps"></span></div>' +
+        '<div class="eyebrow lb-eyebrow"><span>Course<span class="jp">コース</span></span><span class="lb-laps"></span><button type="button" class="link-btn lb-rules">Rules</button></div>' +
         '<div class="lb-course">' +
           '<button type="button" class="chev lb-prev" aria-label="Previous course">' + G.chevL + '</button>' +
           '<canvas class="lb-canvas" width="64" height="44" data-w="64" data-h="44" aria-hidden="true"></canvas>' +
@@ -475,6 +516,8 @@ export function createUI(root, handlers) {
     '<div class="hud-pos glass-hud"><span class="p-num">1</span><span class="p-ord">st</span><span class="p-tot">/6</span>' +
       '<span class="hud-ko"><span class="ko-l">Alive</span><b class="ko-v">0</b></span></div>' +
     '<div class="hud-delta glass-hud"><span class="d-val">+0.00</span><span class="d-lab">vs Best</span></div>' +
+    '<div class="hud-score glass-hud"><span class="sc-v">0</span><span class="sc-m"><b>×1</b><i class="sc-bar"><u></u></i></span></div>' +
+    '<div class="hud-goals glass-hud hide"></div>' +
     '<div class="hud-mirror glass-hud">' + G.mirror + '<span>Mirror</span></div>' +
     '<div class="hud-tr">' +
       '<div class="pause-btn glass-hud" role="button" aria-label="Pause">' + G.pause + '</div>' +
@@ -483,13 +526,14 @@ export function createUI(root, handlers) {
     '<div class="pill pill-wrong">' + G.warn + '<span>Wrong Way</span><span class="jp">逆走</span></div>' +
     '<div class="hud-bottom">' +
       '<div class="pills">' +
+        '<div class="pill pill-ring">' + G.mSky + '<span class="pr-t">Flying</span></div>' +
         '<div class="pill pill-slip">' + G.wind + '<span>Slipstream</span></div>' +
         '<div class="pill pill-shield">' + G.shield + '<span>Shield</span></div>' +
       '</div>' +
       '<div class="speed-card glass-hud">' +
         '<div class="spd"><span class="spd-v">0</span><span class="spd-u">km/h</span></div>' +
         '<div class="chg"><i class="chg-fill"></i></div>' +
-        '<div class="steer" aria-hidden="true"><i class="steer-mid"></i><i class="steer-dot"></i></div>' +
+        '<div class="steer-ind" aria-hidden="true"><i class="steer-mid"></i><i class="steer-dot"></i></div>' +
       '</div>' +
     '</div>' +
     '<div class="item" role="button" aria-label="Use item" data-item="">' +
@@ -497,14 +541,20 @@ export function createUI(root, handlers) {
       '<span class="item-badge">×2</span>' +
       '<span class="item-cap"></span>' +
     '</div>' +
+    '<div class="volt" role="button" aria-label="Volt Drive">' +
+      '<div class="volt-disc"><span class="volt-in">' + G.volt + (isTouch ? '' : '<kbd>Q</kbd>') + '</span></div>' +
+      '<span class="item-cap volt-cap">Volt</span>' +
+    '</div>' +
     '<div class="tc steer"><div class="pad pad-l">' + G.chevL + '</div><div class="pad pad-r">' + G.chevR + '</div></div>' +
-    '<div class="tc tc-btn b-drift">' + G.drift + '<span>Drift</span></div>' +
-    '<div class="tc tc-btn b-brake">' + G.brake + '<span>Brake</span></div>' +
+    '<div class="tc tc-btn b-drift">' + G.drift + G.mSky + '<span class="bd-t">Drift</span></div>' +
+    '<div class="tc tc-btn b-brake">' + G.brake + '<span class="bb-t">Brake</span></div>' +
     '<div class="tc tc-btn b-accel">' + G.accel + '<span>Accel</span></div>' +
     '<div class="keyhint glass-hud">' +
       '<div class="kh-row"><span class="keys"><kbd>←</kbd><kbd>→</kbd><span class="or">/</span><kbd>A</kbd><kbd>D</kbd></span><span>Steer</span></div>' +
       '<div class="kh-row"><span class="keys"><kbd>Space</kbd></span><span>Drift</span></div>' +
       '<div class="kh-row"><span class="keys"><kbd>Shift</kbd><span class="or">/</span><kbd>E</kbd></span><span>Item</span></div>' +
+      '<div class="kh-row"><span class="keys"><kbd>Q</kbd></span><span>Volt</span></div>' +
+      '<div class="kh-row"><span class="keys"><kbd>Space</kbd><span class="or">/</span><kbd>↓</kbd></span><span>Climb / dive</span></div>' +
       '<div class="kh-row"><span class="keys"><kbd>Esc</kbd></span><span>Pause</span></div>' +
     '</div>');
 
@@ -522,6 +572,11 @@ export function createUI(root, handlers) {
         '</div>' +
       '</section>' +
       '<section class="res-right">' +
+        '<div class="aw hide">' +
+          '<div class="aw-goals"></div>' +
+          '<div class="aw-xp"><span class="aw-lv">Lv 1</span><span class="lvl-bar"><i></i></span><b class="aw-add">+0 XP</b></div>' +
+          '<div class="aw-un"></div>' +
+        '</div>' +
         '<div class="r-table"><div class="r-head"></div><div class="r-body"></div></div>' +
       '</section>' +
     '</div>');
@@ -529,6 +584,17 @@ export function createUI(root, handlers) {
   scr.loading = mk('screen menu s-loading',
     '<div class="wrap load-wrap"><div class="spinner" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>' +
     '<div class="load-t">Loading</div></div>');
+
+  scr.tour = mk('screen menu s-tour',
+    '<div class="wrap card glass tour-wrap">' +
+      '<header class="tour-head">' +
+        '<button type="button" class="chev tour-back" aria-label="Back">' + G.chevL + '</button>' +
+        '<h2>Volt Tour<span class="jp">ツアー</span></h2>' +
+        '<span class="tour-stars">' + G.star + '<b>0</b><small>/ 60</small></span>' +
+      '</header>' +
+      '<div class="tour-chaps" role="tablist"></div>' +
+      '<div class="tour-list"></div>' +
+    '</div>');
 
   // Course Studio: drawing stage (left) + glass control panel (right)
   scr.studio = mk('screen s-studio',
@@ -576,7 +642,7 @@ export function createUI(root, handlers) {
       '</div>' +
     '</div>');
 
-  const fx = mk('fx', '<div class="flash"></div><div class="count"></div><div class="trick" aria-live="polite"></div>');
+  const fx = mk('fx', '<div class="flash"></div><div class="count"></div><div class="trick" aria-live="polite"></div><div class="pops" aria-hidden="true"></div>');
 
   const island = mk('island',
     '<div class="isl-base">' +
@@ -612,8 +678,6 @@ export function createUI(root, handlers) {
         '</div>' +
         groupH('Race', 'レース') +
         '<div class="group">' +
-          cellSeg('Laps', '周回数', segHTML('laps', [['1', '1'], ['2', '2'], ['3', '3'], ['5', '5']])) +
-          cellSeg('AI', 'CPUの強さ', segHTML('difficulty', [['easy', 'Easy'], ['normal', 'Normal'], ['hard', 'Hard']])) +
           cellSwitch('Ghost', 'タイムアタックのゴースト', 'ghost') +
           cellSwitch('Haptics', '振動', 'haptics') +
         '</div>' +
@@ -631,6 +695,25 @@ export function createUI(root, handlers) {
       '</div>' +
     '</div>');
 
+  // Race rules: everything the player can mix freely (laps, rivals, class, items, gravity, flight)
+  const rulesEl = mk('layer o-settings o-rules',
+    '<div class="sheet glass" role="dialog" aria-label="Race rules">' +
+      '<header class="sheet-head"><button type="button" class="link-btn b-rreset">Reset</button><h2>Race Rules<span class="jp">ルール</span></h2>' +
+        '<button type="button" class="link-btn b-done" data-autofocus>Done</button></header>' +
+      '<div class="sheet-body">' +
+        '<div class="group">' +
+          cellSeg('Speed class', '全体の速さ', segHTML('cls', [['club', 'Club', 'ゆったり'], ['pro', 'Pro', '標準'], ['volt', 'Volt', '最速']])) +
+          cellSeg('Flight', '空を飛ぶ区間', segHTML('flight', [['off', 'Off', '地上のみ'], ['gates', 'Gates', 'ゲート'], ['all', 'All sky', '全編飛行']])) +
+          cellSeg('Items', 'アイテム', segHTML('items', [['off', 'Off', 'なし'], ['on', 'On', '標準'], ['chaos', 'Chaos', '乱戦']])) +
+          cellSeg('Gravity', '重力', segHTML('grav', [['normal', 'Normal', '標準'], ['low', 'Low', '大ジャンプ']])) +
+          cellSeg('Laps', '周回数', segHTML('laps', [['1', '1'], ['2', '2'], ['3', '3'], ['5', '5']])) +
+          cellSeg('Rivals', 'CPUの強さ', segHTML('difficulty', [['easy', 'Easy'], ['normal', 'Normal'], ['hard', 'Hard']])) +
+        '</div>' +
+        '<p class="sheet-foot">Used in Race, Sky, Stunt, GP, KO, Trial and rooms you host. Best times are kept per rule set.' +
+          '<span class="jp">ツアーとデイリーは専用ルールで走ります</span></p>' +
+      '</div>' +
+    '</div>');
+
   // Garage: full-screen layer (left = swipe stage over the 3D showcase), glass panel docked right
   const gEl = mk('garage',
     '<div class="g-panel glass" role="dialog" aria-label="Garage">' +
@@ -644,6 +727,11 @@ export function createUI(root, handlers) {
             return '<span class="g-sl">' + s[1] + '<small>' + s[2] + '</small></span>' +
               '<span class="g-bar" role="img" data-stat="' + s[0] + '" aria-label="' + s[1] + '"><i></i><i></i><i></i><i></i><i></i></span>';
           }).join('') +
+        '</div>' +
+        '<div class="g-volt"><span class="g-vi">' + G.volt + '</span><span class="g-vt"><b></b><small></small></span></div>' +
+        '<div class="g-colors g-trailsec">' +
+          '<div class="eyebrow">Boost trail<span class="jp">ブーストの軌跡</span></div>' +
+          '<div class="g-trails" role="radiogroup" aria-label="Boost trail"></div>' +
         '</div>' +
         '<div class="g-colors">' +
           '<div class="eyebrow">Color<span class="jp">カラー</span></div>' +
@@ -677,10 +765,13 @@ export function createUI(root, handlers) {
   let setOpen = false;
   let tracks = [];
   let trackIndex = 0;
-  let mode = 'race';
+  let mode = 'tour';
+  try { const m = localStorage.getItem(LS_MODE); if (MODES.indexOf(m) >= 0) mode = m; } catch (e) { /* ignore */ }
+  let rulesOpen = false;
   let lobbyCode = '';
   let lobbyIsHost = false;
   let lobbyLaps = 0;
+  let lobbyRules = null;
   let controlMode = '';
   let controlAuto = null;
   let lastOpts = { canRestart: false, tilt: false };
@@ -728,6 +819,7 @@ export function createUI(root, handlers) {
     blurActive();
     if (cfOpen) closeConfirm(false);
     if (setOpen) openSettings(false);
+    if (rulesOpen) openRules(false);
     if (gOpen) openGarage(false, true);
     for (let i = 0; i < SCREENS.length; i++) {
       const n = SCREENS[i];
@@ -796,11 +888,12 @@ export function createUI(root, handlers) {
   // Title
   // =========================================================================
   const nameIn = $(scr.title, '.in-name');
-  const modeSeg = $(scr.title, '.seg-mode');
+  const modeSeg = $(scr.title, '.modes');
   const trkCanvas = $(scr.title, '.trk-prev');
   const trkName = $(scr.title, '.trk-name');
   const trkSub = $(scr.title, '.trk-sub');
   const trkBest = $(scr.title, '.trk-best-v');
+  const trkBestL = $(scr.title, '.trk-best-l');
   const btnPrev = $(scr.title, '.b-prev');
   const btnNext = $(scr.title, '.b-next');
   const gpCount = $(scr.title, '.gp-count');
@@ -860,12 +953,22 @@ export function createUI(root, handlers) {
   wireSeg(modeSeg, function (val) {
     if (MODES.indexOf(val) < 0 || val === mode) return;
     mode = val;
+    try { localStorage.setItem(LS_MODE, mode); } catch (e) { /* ignore */ }
     applyMode(true);
+    call('onMode', mode);
   });
+  const btnRules = $(scr.title, '.b-rules');
+  press(btnRules, function () { openRules(true); });
+  function renderRules() {
+    const t = rulesText(settings);
+    $(btnRules, '.rl-t').textContent = t.length ? t.slice(0, 2).join(' · ') + (t.length > 2 ? ' +' + (t.length - 2) : '') : 'Rules';
+    $(btnRules, '.rl-s').classList.toggle('hide', t.length > 0);
+    btnRules.classList.toggle('mod', t.length > 0);
+  }
 
   function stepTrack(d) {
     const n = tracks.length;
-    if (n < 2 || mode === 'daily') return;
+    if (n < 2 || mode === 'daily' || mode === 'tour') return;
     // the UI does not assume the change: main calls setTracks/selectTrack back
     call('onTrack', wrapIdx(trackIndex + d, n));
   }
@@ -1046,6 +1149,8 @@ export function createUI(root, handlers) {
   const lbName = $(scr.lobby, '.lb-cname');
   const lbSub = $(scr.lobby, '.lb-csub');
   const lbLaps = $(scr.lobby, '.lb-laps');
+  const lbRules = $(scr.lobby, '.lb-rules');
+  press(lbRules, function () { openRules(true); });
   const lbPrev = $(scr.lobby, '.lb-prev');
   const lbNext = $(scr.lobby, '.lb-next');
   const btnStart = $(scr.lobby, '.b-start');
@@ -1069,6 +1174,7 @@ export function createUI(root, handlers) {
     lbCard.classList.toggle('host', lobbyIsHost);
     const laps = Math.floor(Number(data.laps) || 0);
     lobbyLaps = laps > 0 ? laps : 0;
+    lobbyRules = data.rules || null;
     if (isNum(data.trackIndex) && tracks.length) trackIndex = wrapIdx(Math.floor(data.trackIndex), tracks.length);
     renderTrackViews();
 
@@ -1168,7 +1274,8 @@ export function createUI(root, handlers) {
     const t = n ? tracks[trackIndex] : null;
     trkName.textContent = t && t.name ? t.name : '—';
     trkSub.textContent = t ? t.sub : '';
-    trkBest.textContent = t && t.bestMs !== null ? fmtTime(t.bestMs) : '—';
+    trkBestL.textContent = mode === 'stunt' ? 'High score' : 'Best';
+    trkBest.textContent = !t || mode === 'ko' ? '—' : mode === 'stunt' ? (t.bestScore !== null ? fmtScore(t.bestScore) : '—') : t.bestMs !== null ? fmtTime(t.bestMs) : '—';
     btnPrev.disabled = n < 2;
     btnNext.disabled = n < 2;
     const custom = !!(t && t.custom);
@@ -1177,7 +1284,8 @@ export function createUI(root, handlers) {
 
     lbName.textContent = t && t.name ? t.name : '—';
     lbSub.textContent = t ? t.sub : '';
-    lbLaps.textContent = lobbyLaps > 0 ? lobbyLaps + (lobbyLaps === 1 ? ' Lap' : ' Laps') : '';
+    lbLaps.textContent = (lobbyLaps > 0 ? [lobbyLaps + (lobbyLaps === 1 ? ' Lap' : ' Laps')] : []).concat(rulesText(lobbyRules)).join(' · ');
+    lbRules.classList.toggle('hide', !lobbyIsHost);
     lbCourse.classList.toggle('can', lobbyIsHost && n > 1);
     lbPrev.disabled = !lobbyIsHost || n < 2;
     lbNext.disabled = !lobbyIsHost || n < 2;
@@ -1255,7 +1363,36 @@ export function createUI(root, handlers) {
     if (col === 'best') return isNum(r.bestLapMs) ? fmtTime(r.bestLapMs) : '—';
     if (col === 'points') return isNum(r.points) ? (r.points > 0 ? '+' + r.points : '' + r.points) : '—';
     if (col === 'total') return isNum(r.total) ? '' + r.total : '—';
+    if (col === 'score') return isNum(r.score) ? fmtScore(r.score) : '—';
+    if (col === 'combo') return isNum(r.combo) && r.combo > 0 ? '×' + r.combo : '—';
     return '';
+  }
+
+  const awEl = $(scr.results, '.aw');
+  const awGoals = $(awEl, '.aw-goals');
+  const awFill = $(awEl, '.lvl-bar i');
+  // XP bar, unlocks and (for missions) the three goals with their stars
+  function renderAward(a, fresh) {
+    awEl.classList.toggle('hide', !a);
+    if (!a || !fresh) return;
+    $(awEl, '.aw-lv').textContent = 'Lv ' + a.level;
+    $(awEl, '.aw-add').textContent = '+' + a.xp + ' XP';
+    awEl.classList.toggle('up', !!a.up);
+    awFill.style.transition = 'none';
+    awFill.style.transform = 'scaleX(0)';
+    void awFill.offsetWidth;
+    awFill.style.transition = '';
+    awFill.style.transform = 'scaleX(' + Math.max(0, Math.min(1, a.frac)) + ')';
+    $(awEl, '.aw-un').textContent = (a.up ? ['Level up'] : []).concat((a.unlock || []).map(function (u) { return 'Unlocked ' + u; })).join(' · ');
+    awGoals.textContent = '';
+    awGoals.classList.toggle('hide', !a.goals);
+    (a.goals || []).forEach(function (g, i) {
+      const row = mkSpan('ag' + (g.now ? ' now' : g.had ? ' had' : ''), awGoals);
+      row.style.animationDelay = (250 + i * 180) + 'ms';
+      mkSpan('ag-s', row).innerHTML = G.star;
+      mkSpan('ag-t', row).textContent = g.text[0];
+      mkSpan('jp', row).textContent = g.text[1];
+    });
   }
 
   function showResults(data) {
@@ -1295,6 +1432,8 @@ export function createUI(root, handlers) {
       resBadge.textContent = '';
       resBadge.classList.add('hide');
     }
+
+    renderAward(data.award || null, fresh);
 
     const rows = Array.isArray(data.rows) ? data.rows : [];
     const waiting = !!data.waiting;
@@ -1368,6 +1507,7 @@ export function createUI(root, handlers) {
       sensitivity: settings.sensitivity,
       laps: settings.laps,
       difficulty: settings.difficulty,
+      cls: settings.cls, items: settings.items, grav: settings.grav, flight: settings.flight,
       ghost: settings.ghost,
       haptics: settings.haptics,
       master: settings.master,
@@ -1394,7 +1534,7 @@ export function createUI(root, handlers) {
     sw.setAttribute('aria-checked', on ? 'true' : 'false');
   }
   function renderSettings() {
-    const segs = setEl.querySelectorAll('.seg');
+    const segs = [].concat(Array.from(setEl.querySelectorAll('.seg')), Array.from(rulesEl.querySelectorAll('.seg')));
     for (let i = 0; i < segs.length; i++) setSeg(segs[i], settings[segs[i].getAttribute('data-key')]);
     const sws = setEl.querySelectorAll('.switch');
     for (let i = 0; i < sws.length; i++) renderSwitch(sws[i]);
@@ -1415,12 +1555,13 @@ export function createUI(root, handlers) {
     applyQuality();
     btnSRecal.disabled = settings.control !== 'tilt';
     setControlMode(settings.control, settings.autoAccel);
+    renderRules();
     if (paused) setPaused(true, { canRestart: lastOpts.canRestart, tilt: settings.control === 'tilt' });
     call('onSettings', getSettings());
   }
 
   (function wireSettings() {
-    const segs = setEl.querySelectorAll('.seg');
+    const segs = [].concat(Array.from(setEl.querySelectorAll('.seg')), Array.from(rulesEl.querySelectorAll('.seg')));
     for (let i = 0; i < segs.length; i++) {
       const seg = segs[i];
       const key = seg.getAttribute('data-key');
@@ -1470,6 +1611,31 @@ export function createUI(root, handlers) {
       if (e.target === setEl) { snd('ui_back'); openSettings(false); }
     });
   })();
+
+  function openRules(on) {
+    on = !!on;
+    if (on === rulesOpen) return;
+    rulesOpen = on;
+    rulesEl.classList.toggle('on', on);
+    if (on) {
+      renderSettings();
+      $(rulesEl, '.sheet-body').scrollTop = 0;
+      focusDefault(rulesEl);
+    } else {
+      blurActive();
+      if (current && current !== 'hud') focusDefault(scr[current]);
+    }
+  }
+  press($(rulesEl, '.b-done'), function () { openRules(false); }, 'ui_back');
+  press($(rulesEl, '.b-rreset'), function () {
+    for (const k in RULE_DEF) settings[k] = RULE_DEF[k];
+    settings.laps = 3; settings.difficulty = 'normal';
+    renderSettings();
+    commitSettings();
+  }, 'ui_move');
+  rulesEl.addEventListener('click', function (e) {
+    if (e.target === rulesEl) { snd('ui_back'); openRules(false); }
+  });
 
   function openSettings(on) {
     on = !!on;
@@ -1556,6 +1722,8 @@ export function createUI(root, handlers) {
     }
     gHName.textContent = c ? c.name : '—';
     gHSub.textContent = c ? c.sub : '';
+    $(gEl, '.g-vt b').textContent = c && c.volt ? c.volt.name : '';
+    $(gEl, '.g-vt small').textContent = c && c.volt ? c.volt.jp : '';
     for (let i = 0; i < gSws.length; i++) {
       const on = gSws[i].getAttribute('data-color') === garage.color;
       gSws[i].classList.toggle('on', on);
@@ -1583,6 +1751,31 @@ export function createUI(root, handlers) {
     renderGarage();
     renderCraftEntry();
     if (fixed && gOpen) emitCraft();
+  }
+
+  // Pilot level + boost trails ---------------------------------------------------
+  const gTrails = $(gEl, '.g-trails');
+  function setProgress(p) {
+    const f = 'scaleX(' + Math.max(0, Math.min(1, p.into / p.need)) + ')';
+    $(scr.title, '.lvl-n').textContent = 'Lv ' + p.level;
+    $(scr.title, '.lvl-bar i').style.transform = f;
+    $(scr.title, '.lvl-s b').textContent = p.stars + ' / ' + p.maxStars;
+    gTrails.textContent = '';
+    p.trails.forEach(function (t) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'g-trail' + (t.id === p.trail ? ' on' : '') + (t.open ? '' : ' locked');
+      b.disabled = !t.open;
+      b.setAttribute('role', 'radio');
+      b.setAttribute('aria-checked', t.id === p.trail ? 'true' : 'false');
+      b.setAttribute('aria-label', t.name + (t.open ? '' : ', unlocks at level ' + t.level));
+      const sw = mkSpan('gt-c', b);
+      if (t.cols) sw.style.background = 'linear-gradient(90deg, ' + t.cols.join(', ') + ')';
+      if (!t.open) sw.innerHTML = G.lock;
+      mkSpan('gt-n', b).textContent = t.open ? t.name : 'Lv ' + t.level;
+      press(b, function () { call('onTrail', t.id); }, 'ui_move');
+      gTrails.appendChild(b);
+    });
   }
 
   function pickCraft(id) {
@@ -1741,6 +1934,37 @@ export function createUI(root, handlers) {
   // HUD
   // =========================================================================
   const hudEl = scr.hud;
+  const voltEl = $(hudEl, '.volt');
+  const voltDisc = $(hudEl, '.volt-disc');
+  const tVolt = textNode($(hudEl, '.volt-cap'), 'Volt');
+  const ringEl = $(hudEl, '.pill-ring');
+  const tRing = textNode($(hudEl, '.pr-t'), 'Flying');
+  const tDriftB = textNode($(hudEl, '.bd-t'), 'Drift');
+  const tBrakeB = textNode($(hudEl, '.bb-t'), 'Brake');
+  const scoreEl = $(hudEl, '.hud-score');
+  const tScore = textNode($(hudEl, '.sc-v'), '0');
+  const tMult = textNode($(hudEl, '.sc-m b'), '×1');
+  const comboFill = $(hudEl, '.sc-bar u');
+  const goalsEl = $(hudEl, '.hud-goals');
+  let goalRows = [];
+  function setGoals(list) {
+    goalsEl.textContent = '';
+    goalRows = [];
+    goalsEl.classList.toggle('hide', !list || !list.length);
+    (list || []).forEach(function (t) {
+      const row = mkSpan('hg', goalsEl);
+      mkSpan('hg-s', row).innerHTML = G.star;
+      mkSpan('hg-t', row).textContent = t[0];
+      goalRows.push({ el: row, n: textNode(mkSpan('hg-n', row), ''), met: false, txt: '' });
+    });
+  }
+  function updateGoal(i, met, n, of) {
+    const g = goalRows[i];
+    if (!g) return;
+    const txt = met || n === null ? '' : fmtScore(n) + '/' + fmtScore(of);
+    if (txt !== g.txt) { g.txt = txt; g.n.nodeValue = txt; }
+    if (met !== g.met) { g.met = met; g.el.classList.toggle('met', met); }
+  }
   const deltaEl = $(hudEl, '.hud-delta');
   const chgFill = $(hudEl, '.chg-fill');
   const steerDot = $(hudEl, '.steer-dot');
@@ -1772,7 +1996,8 @@ export function createUI(root, handlers) {
     fin: false, frozen: 0, delta: undefined,
     item: '', rolling: false, ready: false, cap: '', cnt: -1,
     charge: -1, tier: -1, boosting: false, wrongWay: false, slip: false, shield: false, mirror: false,
-    steer: undefined, alive: -1, danger: false
+    steer: undefined, alive: -1, danger: false,
+    volt: -1, voltOn: false, voltReady: false, voltName: '', fly: false, rings: -1, score: -1, combo: -1, comboT: -1
   };
 
   function setHud(h) {
@@ -1781,12 +2006,49 @@ export function createUI(root, handlers) {
 
     // 'daily' with no rivals (total <= 1) reads like a time trial
     const m = h.mode === 'trial' || (h.mode === 'daily' && (h.total | 0) <= 1) ? 'trial'
-      : (h.mode === 'gp' || h.mode === 'ko' || h.mode === 'daily' ? h.mode : 'race');
+      : (h.mode === 'gp' || h.mode === 'ko' || h.mode === 'daily' || h.mode === 'stunt' ? h.mode : 'race');
     if (m !== hc.mode) {
       hc.mode = m;
       hudEl.classList.toggle('m-trial', m === 'trial');
       hudEl.classList.toggle('m-ko', m === 'ko');
+      hudEl.classList.toggle('m-stunt', m === 'stunt');
     }
+    if (m === 'stunt') {
+      v = h.score | 0;
+      if (v !== hc.score) { hc.score = v; tScore.nodeValue = fmtScore(v); }
+      v = h.combo | 0;
+      if (v !== hc.combo) {
+        hc.combo = v;
+        tMult.nodeValue = '×' + Math.max(1, v);
+        scoreEl.classList.toggle('hot', v > 1);
+        if (v > 1) restartAnim(scoreEl, 'bump');
+      }
+      v = Math.round((h.comboT || 0) * 50);
+      if (v !== hc.comboT) { hc.comboT = v; comboFill.style.transform = 'scaleX(' + (v / 50) + ')'; }
+      v = h.timeMs < 10000 && !h.finished;
+      if (v !== hc.low) { hc.low = v; island.classList.toggle('low', v); }
+    } else if (hc.low) { hc.low = false; island.classList.remove('low'); }
+
+    // Volt gauge: ring fills to full, then drains while the ability runs
+    v = Math.round(Math.max(0, Math.min(1, h.volt || 0)) * 100);
+    if (v !== hc.volt) { hc.volt = v; voltDisc.style.setProperty('--v', (v / 100) + 'turn'); }
+    v = !!h.voltOn;
+    if (v !== hc.voltOn) { hc.voltOn = v; voltEl.classList.toggle('active', v); }
+    v = !h.voltOn && h.volt >= 1;
+    if (v !== hc.voltReady) { hc.voltReady = v; voltEl.classList.toggle('ready', v); if (v) restartAnim(voltEl, 'got'); else voltEl.classList.remove('got'); }
+    v = hc.voltReady || h.voltOn ? str(h.voltName) : 'Volt';
+    if (v !== hc.voltName) { hc.voltName = v; tVolt.nodeValue = v; }
+
+    // flight: ring streak pill, and the two touch buttons say what they do in the air
+    v = !!h.fly;
+    if (v !== hc.fly) {
+      hc.fly = v;
+      hudEl.classList.toggle('fly', v);
+      tDriftB.nodeValue = v ? 'Climb' : 'Drift';
+      tBrakeB.nodeValue = v ? 'Dive' : 'Brake';
+    }
+    v = v ? h.rings | 0 : 0;
+    if (v !== hc.rings) { hc.rings = v; tRing.nodeValue = v > 0 ? 'Rings ×' + v : 'Flying'; if (v > 0) restartAnim(ringEl, 'bump'); }
     if (m === 'ko') {
       v = Math.max(0, h.alive | 0);
       if (v !== hc.alive) { hc.alive = v; tAlive.nodeValue = '' + v; }
@@ -2055,9 +2317,10 @@ export function createUI(root, handlers) {
   bindHold($(hudEl, '.b-brake'), 'brake');
   bindHold($(hudEl, '.b-accel'), 'accel');
   bindHold(itemEl, '', function () { if (!paused) call('onItem'); });
+  bindHold(voltEl, '', function () { if (!paused) call('onVolt'); });
 
   // steer zone: one element, side decided by pointer position so a thumb can slide across
-  const steerEl = $(hudEl, '.steer');
+  const steerEl = $(hudEl, '.tc.steer');
   const padL = $(hudEl, '.pad-l');
   const padR = $(hudEl, '.pad-r');
   const steerPts = new Map();
@@ -2269,9 +2532,117 @@ export function createUI(root, handlers) {
     if (!s) { trickEl.classList.remove('show'); return; }
     if (trickEl.textContent !== s) trickEl.textContent = s;
     trickEl.classList.toggle('bad', kind === 'bad');
+    trickEl.classList.toggle('volt-t', kind === 'volt');
     restartAnim(trickEl, 'show');
     trickTimer = setTimeout(function () { trickEl.classList.remove('show'); }, 950);
   }
+
+  // stunt score pops: label + points, stacked just under the score; null = combo lost
+  const popEl = $(fx, '.pops');
+  function scorePop(d) {
+    if (!d) {
+      const l = popEl.lastChild;
+      if (l) l.classList.add('gone');
+      return;
+    }
+    while (popEl.children.length > 2) popEl.removeChild(popEl.firstChild);
+    const e = mkSpan('pop-i', popEl);
+    mkSpan('pop-l', e).textContent = d.label;
+    mkSpan('pop-p', e).textContent = '+' + fmtScore(d.pts);
+    if (d.mult > 1) mkSpan('pop-m', e).textContent = '×' + d.mult;
+    if (d.sec >= 0.95) mkSpan('pop-s', e).textContent = '+' + d.sec.toFixed(d.sec < 9.5 ? 1 : 0) + 's';
+    setTimeout(function () { if (e.parentNode) e.parentNode.removeChild(e); }, 1300);
+  }
+
+  // =========================================================================
+  // Volt Tour
+  // =========================================================================
+  const tourChaps = $(scr.tour, '.tour-chaps');
+  const tourList = $(scr.tour, '.tour-list');
+  const MODE_SHORT = { race: 'Race', sky: 'Sky race', stunt: 'Stunt', ko: 'Knockout', trial: 'Trial' };
+  const MODE_ICON = { race: G.mRace, sky: G.mSky, stunt: G.mStunt, ko: G.mKo, trial: G.mTrial };
+  let tour = null;
+  let tourCi = 0;
+  function starRow(bits, parent) {
+    const s = mkSpan('stars', parent);
+    for (let i = 0; i < 3; i++) mkSpan('st' + (bits & 1 << i ? ' on' : ''), s).innerHTML = G.star;
+    s.setAttribute('aria-label', [0, 1, 2].filter(function (i) { return bits & 1 << i; }).length + ' of 3 stars');
+    return s;
+  }
+  function setTour(t) {
+    const first = !tour;
+    tour = t;
+    if (first && t.next) tourCi = t.next.ci;
+    $(scr.title, '.tc-stars').textContent = t.stars;
+    $(scr.title, '.tc-max').textContent = '/ ' + t.max;
+    $(scr.title, '.tc-n').textContent = t.next ? t.next.name : 'Tour complete';
+    $(scr.title, '.tc-s').textContent = t.next ? t.next.jp + ' · ' + t.next.track : '全ミッション制覇';
+    $(scr.tour, '.tour-stars b').textContent = t.stars;
+    $(scr.tour, '.tour-stars small').textContent = '/ ' + t.max;
+    renderTour();
+  }
+  function renderTour() {
+    if (!tour) return;
+    tourChaps.textContent = '';
+    tour.chapters.forEach(function (c, i) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'chap' + (i === tourCi ? ' on' : '') + (c.open ? '' : ' locked');
+      b.setAttribute('role', 'tab');
+      b.setAttribute('aria-selected', i === tourCi ? 'true' : 'false');
+      const n = mkSpan('chap-n', b);
+      if (!c.open) n.innerHTML = G.lock; else n.textContent = '' + (i + 1);
+      const t = mkSpan('chap-t', b);
+      mkSpan('chap-a', t).textContent = c.name;
+      mkSpan('chap-b', t).textContent = c.jp;
+      press(b, function () { tourCi = i; renderTour(); }, 'ui_move');
+      tourChaps.appendChild(b);
+    });
+    const c = tour.chapters[tourCi];
+    tourList.textContent = '';
+    tourList.classList.toggle('locked', !c.open);
+    if (!c.open) {
+      const l = mkSpan('tour-lock', tourList);
+      mkSpan('tl-i', l).innerHTML = G.lock;
+      mkSpan('tl-t', l).textContent = 'Opens at ' + c.need + ' stars. You have ' + tour.stars + '.';
+      mkSpan('jp', l).textContent = 'スター' + c.need + '個で解放';
+      return;
+    }
+    c.missions.forEach(function (m) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'ms' + (tour.next && tour.next.id === m.id ? ' next' : '');
+      b.setAttribute('data-id', m.id);
+      if (tour.next && tour.next.id === m.id) b.setAttribute('data-autofocus', '');
+      b.style.setProperty('--ca', cssColor(m.colA, '#0a84ff'));
+      b.style.setProperty('--cb', cssColor(m.colB, '#bf5af2'));
+      const h = mkSpan('ms-h', b);
+      mkSpan('ms-i', h).innerHTML = MODE_ICON[m.mode];
+      const t = mkSpan('ms-t', h);
+      mkSpan('ms-n', t).textContent = m.name;
+      mkSpan('ms-j', t).textContent = m.jp;
+      starRow(m.stars, h);
+      mkSpan('ms-c', b).textContent = MODE_SHORT[m.mode] + ' · ' + m.track + (m.laps && m.mode !== 'stunt' ? ' · ' + m.laps + (m.laps === 1 ? ' lap' : ' laps') : '');
+      const g = mkSpan('ms-g', b);
+      m.goals.forEach(function (q, i) {
+        const row = mkSpan('mg' + (m.stars & 1 << i ? ' on' : ''), g);
+        mkSpan('mg-s', row).innerHTML = G.star;
+        mkSpan('mg-t', row).textContent = q[0];
+        mkSpan('jp', row).textContent = q[1];
+      });
+      press(b, function () { call('onMission', m.id); });
+      tourList.appendChild(b);
+    });
+  }
+  function openTour(id) {
+    if (tour) {
+      tourCi = tour.next ? tour.next.ci : tourCi;
+      if (id) tour.chapters.forEach(function (c, i) { if (c.missions.some(function (m) { return m.id === id; })) tourCi = i; });
+      renderTour();
+    }
+    show('tour');
+  }
+  press($(scr.tour, '.tour-back'), function () { call('onTourClose'); }, 'ui_back');
 
   // =========================================================================
   // Confirm alert
@@ -2833,6 +3204,7 @@ export function createUI(root, handlers) {
   function menuScope() {
     if (cfOpen) return cfEl;
     if (setOpen) return setEl;
+    if (rulesOpen) return rulesEl;
     if (gOpen) return gEl;
     if (paused) return pauseEl;
     if (!current || current === 'hud' || current === 'loading' || current === 'replay') return null;
@@ -2880,6 +3252,20 @@ export function createUI(root, handlers) {
         e.stopPropagation();
         snd('ui_back');
         openSettings(false);
+        return;
+      }
+      if (rulesOpen) {
+        e.preventDefault();
+        e.stopPropagation();
+        snd('ui_back');
+        openRules(false);
+        return;
+      }
+      if (current === 'tour' && !paused) {
+        e.preventDefault();
+        e.stopPropagation();
+        snd('ui_back');
+        call('onTourClose');
         return;
       }
       if (gOpen) {
@@ -2940,9 +3326,9 @@ export function createUI(root, handlers) {
         else stepCraft(d, !isTouch);
         return;
       }
-      if (!setOpen && !paused) {
-        const inRow = a && a.closest ? a.closest('.btn-row, .name-row, .trk-opts, .craft-btn') : null;
-        if (current === 'title' && !inRow && mode !== 'daily') {
+      if (!setOpen && !rulesOpen && !paused) {
+        const inRow = a && a.closest ? a.closest('.btn-row, .play-row, .modes, .name-row, .trk-opts, .craft-btn') : null;
+        if (current === 'title' && !inRow && mode !== 'daily' && mode !== 'tour') {
           if (tracks.length > 1) { snd('ui_move'); stepTrack(d); }
           return;
         }
@@ -2971,6 +3357,7 @@ export function createUI(root, handlers) {
   renderMirror();
   renderGarage();
   renderCraftEntry();
+  renderRules();
   show('loading');
 
   return {
@@ -3001,6 +3388,12 @@ export function createUI(root, handlers) {
     setStudio: setStudio,
     setReplay: setReplay,
     trick: trick,
+    scorePop: scorePop,
+    setGoals: setGoals,
+    updateGoal: updateGoal,
+    setProgress: setProgress,
+    setTour: setTour,
+    openTour: openTour,
     touch: touch,
     isTouch: isTouch
   };
