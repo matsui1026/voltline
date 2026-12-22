@@ -1,14 +1,14 @@
 // VOLTLINE — game flow: modes (tour / race / sky / stunt / grand prix / knockout / trial / daily / online), rules, records,
 // ghost, replay, progress and results.
-import { TRACKS, THEMES, buildTrack, makeDef, generateDef, strokeToDef, encodeDef, decodeDef, hashStr } from './track.js?v=10';
-import { createRace, C, COLORS, AI_NAMES, CRAFTS, VOLTS, DEFAULT_RULES, normRules } from './sim.js?v=10';
+import { TRACKS, THEMES, buildTrack, makeDef, generateDef, strokeToDef, encodeDef, decodeDef, hashStr } from './track.js?v=11';
+import { createRace, C, COLORS, AI_NAMES, CRAFTS, VOLTS, DEFAULT_RULES, normRules } from './sim.js?v=11';
 import { TOUR, TOUR_FLAT, TRAILS, missionById, goalText, goalMet, goalProgress, normProgress, totalStars, chapterOpen, nextMission, countBits,
-  levelOf, xpFor, medalFor, nextMedal } from './tour.js?v=10';
-import { createRenderer } from './render.js?v=10';
-import { createInput } from './input.js?v=10';
-import { createUI } from './ui.js?v=10';
-import { audio } from './audio.js?v=10';
-import { createNet } from './net.js?v=10';
+  levelOf, xpFor, medalFor, nextMedal } from './tour.js?v=11';
+import { createRenderer } from './render.js?v=11';
+import { createInput } from './input.js?v=11';
+import { createUI } from './ui.js?v=11';
+import { audio } from './audio.js?v=11';
+import { createNet } from './net.js?v=11';
 
 const GRID = 6;
 const GP_POINTS = [10, 8, 6, 4, 2, 1];
@@ -603,7 +603,7 @@ function launch(msg) {
   else if (track.ramps.length && !coach.jump && play.kind !== 'online') later(() => ui.toast(ui.isTouch ? 'Jumps ahead: tap Drift in the air for a trick boost' : 'Jumps ahead: press Space in the air for a trick boost', 'info'), 4200);
 }
 
-const FLY_TIP = () => ui.isTouch ? 'Hold Climb to rise, let go to glide' : 'Hold Space to climb, let go to glide';
+const FLY_TIP = () => ui.isTouch ? 'Steer through the rings. Climb to rise, Dive for speed' : 'Steer through the rings. Space climbs, ↓ dives for speed';
 let goalState = [];
 
 // ---------- replay: all craft recorded at 15 Hz, played back with broadcast cameras ----------

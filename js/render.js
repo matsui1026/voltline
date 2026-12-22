@@ -1,7 +1,7 @@
 // Three.js renderer: themed scenery, elevated track ribbon + supports + kickers, six hover-craft designs, garage showcase,
 // effects / event bursts, chase + broadcast cameras, course-studio overview.
 import * as THREE from 'three';
-import { C } from './sim.js?v=10';
+import { C } from './sim.js?v=11';
 
 function canvasTex(w, h, draw, repeat) {
   const c = document.createElement('canvas');
@@ -2862,12 +2862,13 @@ export async function createRenderer(canvas, quality) {
     let ty = ky + up + camLift;
     const yb = yAtS(ks - back) + 1.5;            // never sink into the road behind the craft
     if (ty < yb) ty = yb;
-    camPos.y += (ty - camPos.y) * Math.min(1, dt * (gl ? 6 : air ? 3 : 5));
+    camPos.y += (ty - camPos.y) * Math.min(1, dt * (gl ? 8 : air ? 3 : 5));
     camLook.x += (k.x + Math.sin(k.h) * 7 - camLook.x) * Math.min(1, dt * 12);
     camLook.z += (k.z + Math.cos(k.h) * 7 - camLook.z) * Math.min(1, dt * 12);
     // look slightly ahead: blend the craft height with the road ~9 m further on
-    const lyT = 0.5 * (ky + (air ? ky : yAtS(ks + 9))) + 1.4;
-    camLook.y += (lyT - camLook.y) * Math.min(1, dt * 6);
+    // in flight: stay level with the craft and lead slightly into a climb or dive
+    const lyT = gl ? ky + 1.6 + clamp01(Math.abs(k.vy || 0) / 14) * Math.sign(k.vy || 0) * 1.4 : 0.5 * (ky + (air ? ky : yAtS(ks + 9))) + 1.4;
+    camLook.y += (lyT - camLook.y) * Math.min(1, dt * (gl ? 9 : 6));
 
     // victory orbit, blended in from the chase cam over ~1.2 s
     if (k.finished) {
@@ -2894,7 +2895,7 @@ export async function createRenderer(canvas, quality) {
       camera.position.set(cx + sx, cy + sy + (boosting ? Math.random() * 0.05 * (1 - wb) : 0), cz);
       tmpV.set(lx, ly, lz);
       camera.lookAt(tmpV);
-      camera.rotateZ((-k.steer * 0.045 * sp01 - (k.driftAmt || 0) * k.driftDir * 0.05 - (k.steer || 0) * 0.07 * glideA) * (1 - wb));
+      camera.rotateZ((-k.steer * 0.045 * sp01 - (k.driftAmt || 0) * k.driftDir * 0.05 - (k.steer || 0) * 0.03 * glideA) * (1 - wb));
       const kk = kickT / KICK_T, fovF = fov + 4 * kk * kk;
       if (Math.abs(camera.fov - fovF) > 0.05) { camera.fov = fovF; camera.updateProjectionMatrix(); }
       updateFx(k, focusCol, dt);

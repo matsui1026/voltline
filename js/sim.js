@@ -1,5 +1,5 @@
 // Race simulation: craft physics, drift boosts, items, AI, and network state hooks.
-import { wrapAngle } from './track.js?v=10';
+import { wrapAngle } from './track.js?v=11';
 
 export const C = {
   MAX: 43, ACC: 24, BRAKE: 55, TURN: 1.5, KMH: 6,
@@ -9,7 +9,9 @@ export const C = {
   SLOPE: 8.5,     // how much hills speed you up / slow you down
   TRICK_T: 0.42,  // seconds for a full trick roll in the air
   CEIL: 15,       // flight ceiling above the road (m)
-  CLIMB: 10, SINK: -5.5, DIVE: -15,   // glide vertical speeds (m/s)
+  CLIMB: 12, SINK: -4, DIVE: -14,     // glide vertical speeds (m/s)
+  FOLLOW: 1.3,                        // hands off: how fast a glide settles onto the height of the next ring (m/s)
+  STRAFE: 9,                          // direct sideways speed at full steer while gliding (m/s)
   RING_R: 4.4,    // generous ring radius
 };
 // ---- race rules the player can mix freely ----
@@ -295,7 +297,9 @@ export function createRace(track, roster, authority, hooks, opts) {
       if (ok && k.cs.id === 'halo' && k.glide && !race.fly) ok = false;
       if (ok) { volt = true; k.aiVoltT = 0; }
     }
-    return { steer: clamp(-d * 2.6, -1, 1), accel: k.speed < vmax, brake: !k.glide && k.speed > vmax + 7, drift: false, climb, item, volt, launch: false };
+    // gliding craft follow the bend by themselves, so only the sideways error to the ring line needs steering
+    const steer = k.glide ? clamp((k.lat - aim) * 0.22 - wrapAngle(tr.heading[k.idx] - k.h) * 1.2, -1, 1) : clamp(-d * 2.6, -1, 1);
+    return { steer, accel: k.speed < vmax, brake: !k.glide && k.speed > vmax + 7, drift: false, climb, item, volt, launch: false };
   }
 
   function stepOwned(k, inp, dt) {
@@ -340,7 +344,7 @@ export function createRace(track, roster, authority, hooks, opts) {
     if (k.slip) top *= 1.09;
     if (k.air) k.speed -= k.speed * 0.04 * dt;            // no traction in the air: just coast
     else if (inp.brake && !k.glide) k.speed = Math.max(-14, k.speed - C.BRAKE * dt * (k.speed > 0 ? 1 : 0.35));
-    else if (inp.accel) {
+    else if (inp.accel || (inp.brake && k.glide)) {      // Brake is Dive in the air: the engine keeps pushing
       if (k.speed < top) k.speed += acc * (1 - k.speed / top) * dt + (k.speed < 0 ? 40 * dt : 0);
       else k.speed -= (k.speed - top) * Math.min(1, dt * (k.offroad ? 3.5 : 1.6));
     } else k.speed -= k.speed * 0.7 * dt;
@@ -383,11 +387,17 @@ export function createRace(track, roster, authority, hooks, opts) {
     turn *= clamp(k.speed / 10, -1, 1);
     if (k.air) turn *= 0.45;
     k.h = wrapAngle(k.h - turn * dt);
+    // Gliding: the craft follows the bend by itself, more so the less you steer, so steering is about picking a line.
+    if (k.glide && k.speed > 8 && k.spinT <= 0) {
+      const i = k.idx, off = wrapAngle(tr.heading[i] - k.h), free = 1 - Math.abs(k.steer);
+      if (Math.abs(off) < 1.2) k.h = wrapAngle(k.h + (off * (0.6 + 2 * free) + tr.curv[i] * k.speed * 0.6) * dt);
+    }
     if (k.speed > 0 && !k.air && !k.glide) k.speed -= Math.abs(k.steer) * clamp(sp01, 0, 1) * 7 * (1 - k.driftAmt) * dt;
 
     // move (+ outward slide while drifting)
     const sh = Math.sin(k.h), ch = Math.cos(k.h);
     k.x += sh * k.speed * dt; k.z += ch * k.speed * dt;
+    if (k.glide) { const st = k.steer * C.STRAFE * clamp(k.speed / 20, 0, 1) * dt; k.x -= ch * st; k.z += sh * st; }
     if (k.driftAmt > 0.01) {
       const sl = k.driftDir * k.speed * 0.03 * k.driftAmt * dt;
       k.x += ch * sl; k.z += -sh * sl;
@@ -524,18 +534,26 @@ export function createRace(track, roster, authority, hooks, opts) {
     }
   }
 
-  // Wings out: hold Drift (or Up) to climb, let go to glide down, Brake to dive. Diving buys speed, climbing costs it.
+  // Height of the ring line just ahead (null when the section is over).
+  function ringAlt(k) {
+    let nd = 75, nr = null;
+    for (const q of race.rings) { let d = q.s - k.lastS; if (d < 0) d += track.len; if (d > 2 && d < nd) { nd = d; nr = q; } }
+    return nr ? nr.y - k.base : null;
+  }
+  // Wings out: hold Drift (or Up) to climb, Brake to dive, hands off to level out and settle towards the ring line.
+  // Diving buys speed, climbing costs a little.
   // Height is kept relative to a smoothed road level, so hills roll by underneath without jerking the craft.
   function stepGlide(k, inp, dt, ry) {
     k.airT += dt; k.st.air += dt;
     const folding = k.glideD <= 0;
-    let vt = k.spinT > 0 ? -7 : folding ? -13 : inp.brake ? C.DIVE : (inp.drift || inp.climb) ? C.CLIMB : C.SINK;
+    let vt = k.spinT > 0 ? -7 : folding ? -13 : inp.brake ? C.DIVE : (inp.drift || inp.climb) ? C.CLIMB : null;
+    if (vt === null) { const a = ringAlt(k); vt = a === null ? (FLY ? 0 : C.SINK) : clamp((a - k.alt) * 1.6, -C.FOLLOW, C.FOLLOW); }
     if (k.alt > C.CEIL && vt > 0) vt = (C.CEIL - k.alt) * 2;
-    k.vy += (vt - k.vy) * Math.min(1, dt * 3.4);
+    k.vy += (vt - k.vy) * Math.min(1, dt * 7);
     k.base += (ry - k.base) * Math.min(1, dt * 5);
     k.alt += k.vy * dt;
     k.y = k.base + k.alt;
-    if (k.speed > 8 && k.abT <= 0) k.speed -= k.vy * 0.28 * dt;
+    if (k.speed > 8 && k.abT <= 0) k.speed -= k.vy * (k.vy > 0 ? 0.12 : 0.45) * dt;
     if (FLY) {
       if (k.y < ry + 1.3) { k.y = ry + 1.3; k.alt = k.y - k.base; k.vy = Math.max(k.vy, 0); }   // ground effect: never touches down
     } else if (k.y <= ry) {
