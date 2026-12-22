@@ -3,7 +3,7 @@
 export function createInput(ui, handlers) {
   const keys = Object.create(null);
   let tiltRaw = 0, tiltNeutral = 0, tiltSmooth = 0, tiltSeen = false, tiltOn = false;
-  let keySteer = 0, prevLaunch = false, itemQueued = false;
+  let keySteer = 0, prevLaunch = false, itemQueued = false, voltQueued = false;
 
   function screenAngle() {
     if (screen.orientation && typeof screen.orientation.angle === 'number') return screen.orientation.angle;
@@ -65,10 +65,13 @@ export function createInput(ui, handlers) {
       const launch = press && !prevLaunch;
       prevLaunch = press;
       const item = itemQueued;
-      itemQueued = false;
-      return { steer, accel: !brake && (settings.autoAccel || manual), brake, drift, item, launch };
+      const volt = voltQueued;
+      itemQueued = false; voltQueued = false;
+      // climb: Up / W doubles as climb while the throttle is automatic (Drift always climbs in the air)
+      return { climb: settings.autoAccel && keyAccel, volt, steer, accel: !brake && (settings.autoAccel || manual), brake, drift, item, launch };
     },
     queueItem() { itemQueued = true; },
+    queueVolt() { voltQueued = true; },
   };
 
   window.addEventListener('keydown', e => {
@@ -76,6 +79,7 @@ export function createInput(ui, handlers) {
     if (e.repeat) { if (/Arrow|Space/.test(e.code)) e.preventDefault(); return; }
     keys[e.code] = true;
     if (e.code === 'ShiftLeft' || e.code === 'ShiftRight' || e.code === 'KeyE') itemQueued = true;
+    if (e.code === 'KeyQ' || e.code === 'KeyF') voltQueued = true;
     if (e.code === 'Escape' && handlers.onPause) handlers.onPause();
     if (/Arrow|Space/.test(e.code)) e.preventDefault();
   });

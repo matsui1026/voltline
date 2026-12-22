@@ -380,6 +380,69 @@ const SFX = {
     tone(o, t, 'sawtooth', 90, 1100, 0.5, 0.07, 0.2);
     tone(o, t + 0.47, 'triangle', 1800, 600, 0.1, 0.12, 0.003);
   },
+  // wings out: big airy lift
+  launch: function (o, t) {
+    nz(o, t, 'bandpass', 300, 6500, 1.1, 0.75, 0.5, 0.06);
+    tone(o, t, 'sine', 130, 780, 0.5, 0.4, 0.02);
+    tone(o, t + 0.06, 'triangle', 392, 1568, 0.45, 0.14, 0.03);
+    tone(o, t + 0.3, 'sine', 1568, 0, 0.5, 0.1, 0.02);
+  },
+  // rivals' ring pickups (quiet); the player's own use ring_run, which climbs a pentatonic scale with the streak
+  ring: function (o, t) { tone(o, t, 'sine', 1319, 0, 0.12, 0.06, 0.003); },
+  ring_run: function (o, t, opts) {
+    const P = [0, 2, 4, 7, 9], n = Math.min(14, Math.max(0, ((opts && opts.step) || 1) - 1));
+    const f = 587.33 * Math.pow(2, (P[n % 5] + 12 * Math.floor(n / 5)) / 12);
+    tone(o, t, 'sine', f, 0, 0.32, 0.28, 0.003);
+    tone(o, t, 'triangle', f * 2, 0, 0.16, 0.1, 0.003);
+    tone(o, t + 0.05, 'sine', f * 1.5, 0, 0.3, 0.14, 0.003);
+  },
+  volt_ready: function (o, t) {
+    const f = [523.25, 783.99, 1046.5];
+    for (let i = 0; i < 3; i++) { tone(o, t + i * 0.07, 'square', f[i], 0, 0.12, 0.09, 0.003); tone(o, t + i * 0.07, 'sine', f[i] * 2, 0, 0.3, 0.14, 0.003); }
+    nz(o, t, 'highpass', 5000, 9000, 0.8, 0.4, 0.1, 0.02);
+  },
+  volt_end: function (o, t) { tone(o, t, 'triangle', 900, 300, 0.22, 0.18, 0.005); },
+  volt_arc: function (o, t) {
+    tone(o, t, 'sine', 220, 32, 0.8, 0.8, 0.003);
+    nz(o, t, 'lowpass', 6000, 160, 0.9, 0.8, 0.6, 0.004);
+    tone(o, t, 'sawtooth', 1200, 90, 0.35, 0.16, 0.003);
+  },
+  volt_lance: function (o, t) {
+    nz(o, t, 'bandpass', 700, 9000, 1.4, 1.1, 0.5, 0.05);
+    tone(o, t, 'sawtooth', 90, 1300, 0.7, 0.24, 0.02);
+    tone(o, t, 'sine', 60, 240, 0.6, 0.5, 0.01);
+  },
+  volt_wisp: function (o, t) {
+    const f = [659.25, 987.77, 1318.5, 1975.5];
+    for (let i = 0; i < 4; i++) tone(o, t + i * 0.05, 'sine', f[i], f[i] * 0.99, 0.7, 0.14, 0.05);
+    nz(o, t, 'bandpass', 6000, 1200, 3, 0.7, 0.16, 0.1);
+  },
+  volt_razor: function (o, t) {
+    for (let i = 0; i < 4; i++) tone(o, t + i * 0.055, 'sawtooth', 330 * (1 + i * 0.5), 440 * (1 + i * 0.5), 0.08, 0.2, 0.002);
+    nz(o, t, 'highpass', 3000, 8000, 0.8, 0.45, 0.28, 0.01);
+  },
+  volt_bastion: function (o, t) {
+    tone(o, t, 'square', 73.4, 0, 0.6, 0.26, 0.01);
+    tone(o, t, 'sawtooth', 146.8, 0, 0.6, 0.2, 0.01);
+    tone(o, t + 0.12, 'sawtooth', 220, 0, 0.6, 0.16, 0.01);
+    nz(o, t, 'lowpass', 900, 200, 0.9, 0.4, 0.6, 0.004);
+  },
+  volt_halo: function (o, t) {
+    const f = [523.25, 659.25, 783.99, 1046.5, 1318.5];
+    for (let i = 0; i < 5; i++) tone(o, t + i * 0.045, 'triangle', f[i], 0, 0.5, 0.15, 0.01);
+    nz(o, t, 'bandpass', 500, 7000, 1.2, 0.7, 0.3, 0.05);
+  },
+  combo_end: function (o, t) { tone(o, t, 'triangle', 520, 220, 0.24, 0.2, 0.005); },
+  star: function (o, t) {
+    tone(o, t, 'triangle', 1046.5, 0, 0.14, 0.2, 0.003);
+    tone(o, t + 0.09, 'triangle', 1568, 0, 0.4, 0.22, 0.003);
+    tone(o, t + 0.09, 'sine', 3136, 0, 0.4, 0.08, 0.003);
+  },
+  level_up: function (o, t) {
+    const f = [523.25, 659.25, 783.99, 1046.5, 1318.5, 1568];
+    for (let i = 0; i < 6; i++) { tone(o, t + i * 0.08, 'triangle', f[i], 0, 0.3, 0.2, 0.004); tone(o, t + i * 0.08, 'square', f[i], 0, 0.1, 0.05, 0.004); }
+    for (const q of [1046.5, 1318.5, 1568]) tone(o, t + 0.5, 'triangle', q, 0, 0.9, 0.14, 0.01);
+  },
   studio_draw: function (o, t) {
     nz(o, t, 'highpass', 3500, 5000, 0.8, 0.03, 0.07, 0.002);
   },
@@ -421,7 +484,7 @@ function playSfx(name, opts) {
     o.connect(sfxBus);
   }
   try {
-    SFX[name](o, now + 0.005);
+    SFX[name](o, now + 0.005, opts);
   } finally {
     setTimeout(function () {
       try { o.disconnect(); if (p) p.disconnect(); } catch (e) { /* ignore */ }

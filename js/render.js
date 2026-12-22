@@ -1,7 +1,7 @@
 // Three.js renderer: themed scenery, elevated track ribbon + supports + kickers, six hover-craft designs, garage showcase,
 // effects / event bursts, chase + broadcast cameras, course-studio overview.
 import * as THREE from 'three';
-import { C } from './sim.js?v=9';
+import { C } from './sim.js?v=10';
 
 function canvasTex(w, h, draw, repeat) {
   const c = document.createElement('canvas');
@@ -251,11 +251,23 @@ function craftDef(id) {
 }
 
 let flameGeo = null, underGeo = null, shieldGeo = null;
+let auraGeo = null, wingGeo = null, spearGeo = null;
 function fxGeos() {
   if (flameGeo) return;
   flameGeo = keepGeo(new THREE.ConeGeometry(0.42, 2.4, 8).rotateX(-Math.PI / 2).translate(0, 0, -1.2));
   underGeo = keepGeo(new THREE.PlaneGeometry(5, 6).rotateX(-Math.PI / 2));
   shieldGeo = keepGeo(new THREE.IcosahedronGeometry(2.3, 1));
+  auraGeo = keepGeo(new THREE.SphereGeometry(2.5, 20, 14));
+  // glide wings: one swept, slightly raised blade per side (double-sided, drawn as two triangles + a winglet)
+  const w = [];
+  for (const d of [-1, 1]) {
+    const q = [[0.5, 0.05, 1.1], [0.5, 0.05, -1.3], [3.7, 0.55, -1.5], [3.9, 0.6, -0.75], [3.7, 0.55, -1.5], [3.75, 1.3, -1.75]].map(v => [v[0] * d, v[1], v[2]]);
+    for (const t of [[0, 1, 2], [0, 2, 3], [3, 4, 5]]) for (const i of t) w.push(...q[i]);
+  }
+  wingGeo = keepGeo(new THREE.BufferGeometry());
+  wingGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(w), 3));
+  wingGeo.computeVertexNormals();
+  spearGeo = keepGeo(new THREE.ConeGeometry(1.9, 7.5, 20, 1, true).rotateX(Math.PI / 2).translate(0, 0, 1.4));
 }
 
 // default fog range per theme (track defs may override with fogNear / fogFar)
@@ -381,6 +393,7 @@ export async function createRenderer(canvas, quality) {
   let tags = [];             // [{k, s, tex, c}]
   let boxMeshes = [], trapPool = [], boltPool = [];
   let ghost = null, localCraft = 'arc';
+  let glideA = 0;            // chase camera: 0 on the ground → 1 while gliding
   let camH = 0, camShake = 0, fov = 70, time = 0, camLift = 0;
   let boxY = [], ghostHint = -1, preview = false;
   const camPos = new THREE.Vector3(), camLook = new THREE.Vector3();
@@ -994,6 +1007,13 @@ export async function createRenderer(canvas, quality) {
       m.rotation.set(-slopePitch(ps, p.h), p.h, 0, 'YXZ');
       m.position.set(p.x, py + 0.06, p.z);
       world.add(m);
+    }
+
+    if (menuSky) menuSky = null;    // disposed with the old world
+    if (track.gates && track.gates.length) {
+      menuSky = buildSky(track.gates, [].concat(...track.gates.map(q => q.rings)));
+      menuSky.g.visible = !dyn;
+      world.add(menuSky.g);
     }
 
     // jump kickers: flowing chevrons on the ramp face + two glowing posts at the lip
@@ -1997,6 +2017,106 @@ export async function createRenderer(canvas, quality) {
     }
   }
 
+  // ---------- launch gates + sky rings ----------
+  const RING_BLUE = new THREE.Color('#38b6ff'), RING_GOLD = new THREE.Color('#ffc400');
+  function buildSky(gates, rings) {
+    const g = new THREE.Group();
+    const S = { g, rings, live: new Uint8Array(rings.length), mesh: null, tex: null };
+    if (rings.length) {
+      S.mesh = new THREE.InstancedMesh(new THREE.TorusGeometry(3.9, 0.2, 8, 36), new THREE.MeshBasicMaterial({ color: 0xffffff }), rings.length);
+      S.mesh.frustumCulled = false;
+      g.add(S.mesh);
+      for (let i = 0; i < rings.length; i++) placeRing(S, i, 0);
+    }
+    if (gates.length) {
+      const t = R.track, L = t.len, RUN = 34;
+      // runway: chevrons sweeping forward along the gate's lane, ending under the arch
+      S.tex = canvasTex(128, 128, (c) => {
+        c.fillStyle = 'rgba(56,182,255,0.22)'; c.fillRect(0, 0, 128, 128);
+        c.lineJoin = 'miter'; c.lineWidth = 13; c.strokeStyle = '#ffffff';
+        c.beginPath(); c.moveTo(14, 92); c.lineTo(64, 42); c.lineTo(114, 92); c.stroke();
+        c.fillStyle = '#38b6ff'; c.fillRect(0, 0, 7, 128); c.fillRect(121, 0, 7, 128);
+      }, true);
+      const rp = [], ru = [], ri = [], parts = [], cols = [], cp = [], cu = [], ci = [];
+      const wC = new THREE.Color('#f4fbff'), bC = RING_BLUE;
+      for (const q of gates) {
+        const base = rp.length / 3, M = 17;
+        for (let m = 0; m <= M; m++) {
+          const s = q.s - RUN + RUN * m / M, ss = ((s % L) + L) % L, i = Math.floor(ss / t.step) % t.n, f = ss - i * t.step, y = yAtS(s) + 0.08;
+          for (const d of [-1, 1]) {
+            const la = q.lat + d * q.w / 2;
+            rp.push(t.px[i] + t.tx[i] * f + t.nx[i] * la, y, t.pz[i] + t.tz[i] * f + t.nz[i] * la);
+            ru.push((d + 1) / 2, m * RUN / M / 6);
+          }
+          if (m < M) { const a = base + m * 2; ri.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
+        }
+        // arch: two leaning pylons with a crossbar, built in gate space then turned to the road
+        const y0 = Number.isFinite(q.y) ? q.y : yAtS(q.s), hw = q.w / 2 + 0.5, H = 8.6, st = parts.length;
+        for (const d of [-1, 1]) {
+          parts.push(xf(new THREE.BoxGeometry(0.5, H, 1.2), d * hw, H / 2, 0)); cols.push(wC);
+          parts.push(xf(new THREE.BoxGeometry(0.16, H - 1, 1.3), d * (hw - 0.26), H / 2, 0)); cols.push(bC);
+          parts.push(xf(new THREE.BoxGeometry(2.6, 0.24, 1), d * (hw + 1.1), H + 0.7, -0.5, 0, 0, d * 0.5)); cols.push(bC);   // little wings
+        }
+        parts.push(xf(new THREE.BoxGeometry(hw * 2 + 0.5, 0.5, 1.2), 0, H, 0)); cols.push(wC);
+        parts.push(xf(new THREE.BoxGeometry(hw * 2, 0.16, 1.3), 0, H - 0.34, 0)); cols.push(bC);
+        for (let a = st; a < parts.length; a++) xf(xf(parts[a], 0, 0, 0, 0, q.h, 0), q.x, y0, q.z);
+        // energy curtain, chevrons pointing up
+        const cb = cp.length / 3, nx = Math.cos(q.h) * (hw - 0.3), nz = -Math.sin(q.h) * (hw - 0.3);
+        cp.push(q.x - nx, y0 + 0.1, q.z - nz, q.x + nx, y0 + 0.1, q.z + nz, q.x - nx, y0 + H - 0.3, q.z - nz, q.x + nx, y0 + H - 0.3, q.z + nz);
+        cu.push(0, 0, 1, 0, 0, 1.5, 1, 1.5);
+        ci.push(cb, cb + 1, cb + 2, cb + 1, cb + 3, cb + 2);
+      }
+      const geo = (p, u, ix) => {
+        const o = new THREE.BufferGeometry();
+        o.setAttribute('position', new THREE.BufferAttribute(new Float32Array(p), 3));
+        o.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(u), 2));
+        o.setIndex(ix);
+        return o;
+      };
+      const mat = (o) => new THREE.MeshBasicMaterial(Object.assign({ map: S.tex, transparent: true, depthWrite: false, side: THREE.DoubleSide }, o));
+      g.add(new THREE.Mesh(geo(rp, ru, ri), mat({ polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 })));
+      g.add(new THREE.Mesh(geo(cp, cu, ci), mat({ opacity: 0.4 })));
+      g.add(new THREE.Mesh(mergeGeos(parts, cols), new THREE.MeshBasicMaterial({ vertexColors: true })));
+    }
+    return S;
+  }
+  // hit: 1 → 0 after the local player threads the ring; it snaps shut (the camera is about to pass through), then returns for the next lap
+  function placeRing(S, i, hit) {
+    const q = S.rings[i], sc = hit > 0 ? Math.max(0, (hit - 0.92) / 0.08, 1 - hit / 0.2) : 1;
+    _te.set(0, q.h, 0, 'YXZ'); _tq.setFromEuler(_te);
+    _tp.set(q.x, q.y + 0.75, q.z); _ts.setScalar(Math.max(0.0001, sc * (q.gold ? 1.08 : 1)));
+    _tm.compose(_tp, _tq, _ts);
+    S.mesh.setMatrixAt(i, _tm);
+    S.mesh.setColorAt(i, q.gold ? RING_GOLD : RING_BLUE);
+    S.mesh.instanceMatrix.needsUpdate = true; S.mesh.instanceColor.needsUpdate = true;
+  }
+  function tickSky(S, dt) {
+    if (!S) return;
+    if (S.tex) S.tex.offset.y = (S.tex.offset.y - dt * 1.5) % 1;
+    for (let i = 0; i < S.rings.length; i++) {
+      const h = S.rings[i].hit || 0;
+      if (h > 0 || S.live[i]) { placeRing(S, i, h); S.live[i] = h > 0 ? 1 : 0; }
+    }
+  }
+  function dropSky(S) {
+    if (!S) return;
+    if (S.g.parent) S.g.parent.remove(S.g);
+    disposeWorld(S.g);
+  }
+  let menuSky = null, raceSky = null;
+  R.ringFx = (q) => {
+    if (!q) return;
+    const col = q.gold ? RING_GOLD : RING_BLUE, k = kickFocus, fv = k ? Math.max(0, k.speed) * 0.75 : 0;
+    const sh = Math.sin(q.h), ch = Math.cos(q.h);
+    for (let i = 0; i < 26; i++) {
+      const a = i / 26 * Math.PI * 2, ca = Math.cos(a), sa = Math.sin(a), sp = 5 + Math.random() * 5;
+      emit(q.x + ch * ca * 3.9, q.y + 0.75 + sa * 3.9, q.z - sh * ca * 3.9, sh * fv + ch * ca * sp, sa * sp, ch * fv - sh * ca * sp,
+        i % 4 ? col : WHITE, 0.45 + Math.random() * 0.2, 1.2, 1.7, 1, 1.5);
+    }
+  };
+  let trailCols = null;
+  R.setTrail = (cols) => { trailCols = Array.isArray(cols) && cols.length ? cols.map(c => new THREE.Color(c)) : null; };
+
   // ---------- craft ----------
   function buildCraft(color, craftId) {
     const cd = craftDef(craftId);
@@ -2035,7 +2155,13 @@ export async function createRenderer(canvas, quality) {
     const shield = new THREE.Mesh(shieldGeo,
       new THREE.MeshBasicMaterial({ color: 0x66f0ff, wireframe: true, transparent: true, opacity: 0.55, blending: THREE.AdditiveBlending, depthWrite: false }));
     shield.visible = false; g.add(shield);
-    return { g, body, flame: flames[0], flames, fR, flameMat, shield, under, ring, ringY };
+    const wing = new THREE.Mesh(wingGeo,
+      new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.72, side: THREE.DoubleSide, depthWrite: false }));
+    wing.visible = false; body.add(wing);
+    const aura = new THREE.Mesh(auraGeo,
+      new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false }));
+    aura.visible = false; g.add(aura);
+    return { g, body, mats, flame: flames[0], flames, fR, flameMat, shield, under, ring, ringY, wing, wingA: 0, aura, spear: null, abA: 0, rib: null };
   }
 
   // Dispose a subtree's GPU resources (shared textures like `glow` and cached craft geometry are left alone).
@@ -2055,6 +2181,8 @@ export async function createRenderer(canvas, quality) {
 
   // Remove and dispose everything created by setRace / setGhost.
   function cleanupRace() {
+    if (raceSky) { dropSky(raceSky); raceSky = null; }
+    if (menuSky) menuSky.g.visible = true;
     if (dyn) { scene.remove(dyn); disposeTree(dyn); dyn = null; }
     for (const t of tags) t.tex.dispose();
     tags = []; craft = []; boxMeshes = []; trapPool = []; boltPool = []; ghost = null; boxY = []; ghostHint = -1;
@@ -2162,6 +2290,9 @@ export async function createRenderer(canvas, quality) {
       dyn.add(c.g);
       return c;
     });
+    if (menuSky) menuSky.g.visible = false;
+    raceSky = buildSky(race.gates || [], race.rings || []);
+    dyn.add(raceSky.g);
     const lk = race.local || race.karts[0];
     localCraft = craftKey(lk && lk.craft);
     // name tags for everyone except the local player
@@ -2207,7 +2338,7 @@ export async function createRenderer(canvas, quality) {
       camPos.set(k.x + Math.sin(k.h) * 12 + Math.cos(k.h) * 5, ky + 4.5, k.z + Math.cos(k.h) * 12 - Math.sin(k.h) * 5);
       camLook.set(k.x, ky + 1, k.z);
     }
-    camLift = 0;
+    camLift = 0; glideA = 0;
     fov = 60;
     camMode = 'chase'; tv.force = true; tv.n = 0; tv.focus = null;
   };
@@ -2285,6 +2416,15 @@ export async function createRenderer(canvas, quality) {
         }
       }
       shock(x, ry + 0.15, z, tc, 1.5, 11, 0.5, 0.8);
+    } else if (kind === 'volt') {
+      const y = ky + 0.9, vx = sh * fv * 0.85, vz = ch * fv * 0.85;
+      emit(x, y, z, vx, 0, vz, WHITE, 0.28, 11, 1.8, 0, 0);
+      for (let i = 0; i < 34; i++) {
+        const a = i / 34 * Math.PI * 2, s = 10 + R2() * 8, dx = Math.cos(a), dy = Math.sin(a);
+        emit(x, y, z, vx + ch * dx * s, dy * s, vz - sh * dx * s, i % 4 ? col : WHITE, 0.5 + R2() * 0.25, 1.3, 1.8, 0, 2.4);
+      }
+      shock(x, ry + 0.2, z, col, 1.5, k.craft === 'arc' ? 40 : 14, k.craft === 'arc' ? 0.8 : 0.5, k.craft === 'arc' ? 0.4 : 0.8);
+      if (k.craft === 'arc') shock(x, y, z, WHITE, 1, 32, 0.6, 0.8);
     } else if (kind === 'out') {
       const y = ky + 0.8;
       emit(x, y, z, 0, 0, 0, WHITE, 0.3, 16, 2.2, 0, 0);
@@ -2414,10 +2554,11 @@ export async function createRenderer(canvas, quality) {
   }
 
   // Speed lines + boost vignette, both camera-attached.
+  let raceMax = C.MAX;
   function updateFx(k, col, dt) {
     const live = !!k && !k.finished;
     const boosting = live && k.boostT > 0;
-    const speed = k ? Math.max(0, k.speed) : 0, sp01 = speed / C.MAX;
+    const speed = k ? Math.max(0, k.speed) : 0, sp01 = Math.min(1.35, speed / raceMax);
     const tgt = live ? Math.min(1, clamp01((sp01 - 0.72) / 0.28) * 0.5 + (boosting ? 0.5 : 0)) : 0;
     slI += (tgt - slI) * Math.min(1, dt * (tgt > slI ? 5 : 3));
     slBoost += ((boosting ? 1 : 0) - slBoost) * Math.min(1, dt * 5);
@@ -2477,9 +2618,89 @@ export async function createRenderer(canvas, quality) {
     }
   }
 
+  // Wingtip ribbons: two fading strips through the last RBN wingtip positions, one history point every 1/40 s.
+  const RBN = 7;
+  function tickRibbon(c, k, ky, sh, ch, near, dt) {
+    const on = k.glide && c.wingA > 0.5 && near;
+    let r = c.rib;
+    if (!r) {
+      if (!on) return;
+      const g = new THREE.BufferGeometry(), idx = [], n = RBN * 4;
+      for (let d = 0; d < 2; d++) for (let i = 0; i < RBN - 1; i++) { const a = (d * RBN + i) * 2; idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
+      g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(n * 3), 3));
+      g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(n * 3), 3));
+      g.setIndex(idx);
+      const m = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }));
+      m.frustumCulled = false;
+      dyn.add(m);
+      r = c.rib = { m, h: new Float32Array(RBN * 6), n: 0, a: 0, t: 0 };
+    }
+    r.a += ((on ? 1 : 0) - r.a) * Math.min(1, dt * (on ? 8 : 6));
+    if (r.a < 0.02 && !on) { r.m.visible = false; r.n = 0; return; }
+    r.m.visible = c.g.visible || on;
+    const H = r.h, bank = k.lean - (k.steer || 0) * 0.42 * c.wingA, cb = Math.cos(bank) * 3.75, sb = Math.sin(bank) * 3.75;
+    r.t += dt;
+    if (r.n === 0 || r.t >= 1 / 40) { r.t = 0; H.copyWithin(6, 0, (RBN - 1) * 6); r.n = Math.min(RBN, r.n + 1); }
+    for (let d = 0; d < 2; d++) {
+      const q = d ? 1 : -1, o = d * 3;
+      H[o] = k.x + ch * q * cb - sh * 1.6; H[o + 1] = ky + 1.35 + q * sb; H[o + 2] = k.z - sh * q * cb - ch * 1.6;
+    }
+    const P = r.m.geometry.attributes.position, K = r.m.geometry.attributes.color, p = P.array, v = K.array;
+    for (let d = 0; d < 2; d++) for (let i = 0; i < RBN; i++) {
+      const s = Math.min(i, r.n - 1) * 6 + d * 3, o = (d * RBN + i) * 6, f = 1 - i / (RBN - 1), w = 0.03 + 0.07 * f, b = f * f * r.a * 0.7;
+      p[o] = p[o + 3] = H[s]; p[o + 1] = H[s + 1] - w; p[o + 4] = H[s + 1] + w; p[o + 2] = p[o + 5] = H[s + 2];
+      const cr = (0.5 + c.col.r * 0.5) * b, cg = (0.5 + c.col.g * 0.5) * b, cc = (0.5 + c.col.b * 0.5) * b;
+      v[o] = v[o + 3] = cr; v[o + 1] = v[o + 4] = cg; v[o + 2] = v[o + 5] = cc;
+    }
+    P.needsUpdate = K.needsUpdate = true;
+  }
+
+  // Volt Drive visuals. c.abA eases 0 → 1 while the ability runs.
+  function tickAbility(c, k, dt) {
+    const on = k.abT > 0 ? k.ab : '';
+    if (on) c.abId = on;
+    c.abA += ((on ? 1 : 0) - c.abA) * Math.min(1, dt * 8);
+    if (!on && c.abA < 0.02) {
+      if (c.abId) {
+        c.abId = ''; c.abA = 0; c.aura.visible = false; c.body.scale.setScalar(1);
+        if (c.spear) c.spear.visible = false;
+        setGhostly(c, 1);
+      }
+      return;
+    }
+    if (!c.abId) return;
+    const a = c.abA, id = c.abId, pulse = 0.5 + 0.5 * Math.sin(time * 16);
+    if (id === 'wisp') setGhostly(c, 1 - 0.68 * a);
+    if (id === 'bastion') c.body.scale.setScalar(1 + 0.45 * a);
+    if (id === 'lance') {
+      if (!c.spear) {
+        c.spear = new THREE.Mesh(spearGeo, new THREE.MeshBasicMaterial({ color: c.col, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }));
+        c.g.add(c.spear);
+      }
+      c.spear.visible = true;
+      c.spear.scale.set(0.6 + 0.4 * a, 0.6 + 0.4 * a, a);
+      c.spear.material.opacity = (0.2 + 0.14 * pulse) * a;
+      c.spear.rotation.z = time * 6;
+    } else {
+      c.aura.visible = true;
+      const sz = id === 'bastion' ? 1.35 : 1;
+      c.aura.scale.setScalar(sz * (0.8 + 0.2 * a + 0.04 * pulse));
+      c.aura.material.opacity = (id === 'bastion' ? 0.26 : id === 'wisp' ? 0.1 : 0.15) * a * (0.75 + 0.25 * pulse);
+    }
+  }
+  function setGhostly(c, o) {
+    for (const n of CRAFT_SLOTS) {
+      const m = c.mats[n], t = o < 0.99;
+      if (m.transparent !== t) { m.transparent = t; m.depthWrite = !t; m.needsUpdate = true; }
+      m.opacity = o;
+    }
+  }
+
   // Update scene from race state. focus = craft the camera follows.
   R.update = (race, focus, dt) => {
     time += dt;
+    raceMax = race.max || C.MAX;
+    tickSky(raceSky, dt);
     if (showRoot && showRoot.visible) showRoot.visible = false;
     setShowView(false);
     if (R.padMat) R.padMat.opacity = 0.6 + 0.4 * Math.sin(time * 8);
@@ -2487,7 +2708,7 @@ export async function createRenderer(canvas, quality) {
     let focusCol = null, focusC = null;
     for (const c of craft) {
       const k = c.k;
-      if (k.gone || k.out === true) { c.g.visible = false; c.under.visible = false; c.sAcc = 0; c.bAcc = 0; continue; }
+      if (k.gone || k.out === true) { c.g.visible = false; c.under.visible = false; if (c.rib) c.rib.m.visible = false; c.sAcc = 0; c.bAcc = 0; continue; }
       // heights: ky = craft ground point (grounded or airborne), ry = road surface below it
       const ks = kartS(k), ry = yAtS(ks), ky = Number.isFinite(k.y) ? k.y : ry;
       c.ky = ky; c.ry = ry;
@@ -2498,10 +2719,16 @@ export async function createRenderer(canvas, quality) {
       c.pv += ((Number.isFinite(k.pitch) ? k.pitch : sp) - c.pv) * Math.min(1, dt * 12);
       // trick: one full barrel roll around the forward axis as k.trick goes 0 → 1
       const roll = k.trick > 0 ? smooth01(k.trick) * Math.PI * 2 * (k.trickDir < 0 ? -1 : k.trickDir > 0 ? 1 : (k.slot & 1 ? -1 : 1)) : 0;
-      c.g.rotation.set(-c.pv, k.h, roll, 'YXZ');
-      c.body.rotation.set(0, k.yawVis + k.spin, k.lean, 'YXZ');
-      const boosting = k.boostT > 0, sp01 = Math.max(0, k.speed) / C.MAX;
-      const fl = (boosting ? 1.5 : 0.25 + sp01 * 0.6) * (0.85 + Math.random() * 0.3);
+      const flip = k.trickKind === 1;      // no steering → backflip, steering → barrel roll
+      c.g.rotation.set(-c.pv - (flip ? Math.abs(roll) : 0), k.h, flip ? 0 : roll, 'YXZ');
+      // gliding: wings unfold and the craft banks into the turn
+      c.wingA += ((k.glide ? 1 : 0) - c.wingA) * Math.min(1, dt * (k.glide ? 9 : 14));
+      c.wing.visible = c.wingA > 0.03;
+      if (c.wing.visible) c.wing.scale.set(c.wingA, 0.4 + 0.6 * c.wingA, 0.6 + 0.4 * c.wingA);
+      c.body.rotation.set(0, k.yawVis + k.spin, k.lean - (k.steer || 0) * 0.42 * c.wingA, 'YXZ');
+      tickAbility(c, k, dt);
+      const boosting = k.boostT > 0, sp01 = Math.min(1.35, Math.max(0, k.speed) / raceMax);
+      const rz = k.ab === 'razor' ? 1.5 : 1, fl = rz * (boosting ? 1.5 : 0.25 + sp01 * 0.6) * (0.85 + Math.random() * 0.3);
       const fs = boosting ? 1.5 : 1;
       for (let f = 0; f < c.flames.length; f++) { const r = c.fR[f]; c.flames[f].scale.set(fs * r, fs * r, fl * r); }
       c.flameMat.color.copy(boosting ? WHITE : c.col);
@@ -2512,7 +2739,7 @@ export async function createRenderer(canvas, quality) {
       }
       c.shield.visible = k.shield > 0;
       if (c.shield.visible) c.shield.rotation.y = time * 2;
-      c.g.visible = !(k.inv > 0 && k.spinT <= 0 && Math.floor(time * 14) % 2 === 0);
+      c.g.visible = !(k.inv > 0 && !k.ab && k.spinT <= 0 && Math.floor(time * 14) % 2 === 0);
       // underglow stays on the road below; shrinks and fades with height above it
       const af = sstep(0.2, 7, ky - ry), us = 1 - 0.5 * af;
       c.under.visible = c.g.visible;
@@ -2548,6 +2775,8 @@ export async function createRenderer(canvas, quality) {
         }
       } else c.sAcc = 0;
       c.pt = tr;
+      tickRibbon(c, k, ky, sh, ch, near, dt);
+      const pal = k === race.local ? trailCols : null;
       if (boosting && near) {
         c.bAcc = Math.min(6, c.bAcc + 48 * dt);
         while (c.bAcc >= 1) {
@@ -2555,7 +2784,7 @@ export async function createRenderer(canvas, quality) {
           // carried along at ~80% of craft speed so the trail stays short and never washes over the chase camera
           const fv = Math.max(0, k.speed) * 0.8;
           emit(k.x - sh * 2.2 + (Math.random() - 0.5) * 0.6, ky + 0.7, k.z - ch * 2.2 + (Math.random() - 0.5) * 0.6,
-            sh * fv + (Math.random() - 0.5) * 2, Math.random() * 1.5, ch * fv + (Math.random() - 0.5) * 2, c.col, 0.28, 0.6);
+            sh * fv + (Math.random() - 0.5) * 2, Math.random() * 1.5, ch * fv + (Math.random() - 0.5) * 2, pal ? pal[(Math.random() * pal.length) | 0] : c.col, pal ? 0.34 : 0.28, pal ? 0.8 : 0.6);
         }
       } else c.bAcc = 0;
       if (k.stormT > 0 && near && Math.random() < 0.5) emit(k.x + (Math.random() - 0.5) * 3, ky + 1 + Math.random() * 2, k.z + (Math.random() - 0.5) * 3, 0, 3, 0, STORM_C, 0.3);
@@ -2598,7 +2827,7 @@ export async function createRenderer(canvas, quality) {
       const m = boltPool[i], b = race.bolts[i];
       m.visible = !!b;
       if (b) {
-        const by = yAtS(b.s || 0) + 0.9;
+        const by = (Number.isFinite(b.y) ? b.y : yAtS(b.s || 0)) + 0.9;
         m.position.set(b.x, by, b.z); m.rotation.set(-slopePitch(b.s || 0, b.h), b.h, 0, 'YXZ');
         emit(b.x, by, b.z, (Math.random() - 0.5) * 4, 1, (Math.random() - 0.5) * 4, BOLT_C, 0.3);
       }
@@ -2615,7 +2844,7 @@ export async function createRenderer(canvas, quality) {
       return;
     }
     const ks = kartS(k), ky = focusC ? focusC.ky : kartY(k), air = !!k.air;
-    const boosting = k.boostT > 0, sp01 = Math.max(0, k.speed) / C.MAX;
+    const boosting = k.boostT > 0, sp01 = Math.min(1.35, Math.max(0, k.speed) / raceMax);
     // boost-start kick (FOV punch + small shake) on the 0 → >0 edge
     if (k !== kickFocus) { kickFocus = k; wasBoost = boosting; }
     else if (boosting && !wasBoost && !k.finished) { kickT = KICK_T; camShake = Math.max(camShake, 0.15); }
@@ -2623,16 +2852,17 @@ export async function createRenderer(canvas, quality) {
     kickT = Math.max(0, kickT - dt);
 
     camH += Math.atan2(Math.sin(k.h - camH), Math.cos(k.h - camH)) * Math.min(1, dt * (race.state === 'count' ? 1.3 : k.spinT > 0 ? 2 : 5.5));
-    const back = 8.4 + sp01 * 1.2 + (boosting ? 1.4 : 0), up = 3.6;
+    const back = 8.4 + sp01 * 1.2 + (boosting ? 1.4 : 0) + glideA * 2.2, up = 3.6, gl = !!k.glide;
+    glideA += ((gl ? 1 : 0) - glideA) * Math.min(1, dt * 2.2);
     const tx = k.x - Math.sin(camH) * back, tz = k.z - Math.cos(camH) * back;
     const a = Math.min(1, dt * (race.state === 'count' ? 1.6 : 9));
     camPos.x += (tx - camPos.x) * a; camPos.z += (tz - camPos.z) * a;
     // height is followed separately and smoothly (no jitter over crests); a little extra lift while airborne
-    camLift += ((air ? 1.6 : 0) - camLift) * Math.min(1, dt * 2.5);
+    camLift += ((gl ? 0.2 : air ? 1.6 : 0) - camLift) * Math.min(1, dt * 2.5);
     let ty = ky + up + camLift;
     const yb = yAtS(ks - back) + 1.5;            // never sink into the road behind the craft
     if (ty < yb) ty = yb;
-    camPos.y += (ty - camPos.y) * Math.min(1, dt * (air ? 3 : 5));
+    camPos.y += (ty - camPos.y) * Math.min(1, dt * (gl ? 6 : air ? 3 : 5));
     camLook.x += (k.x + Math.sin(k.h) * 7 - camLook.x) * Math.min(1, dt * 12);
     camLook.z += (k.z + Math.cos(k.h) * 7 - camLook.z) * Math.min(1, dt * 12);
     // look slightly ahead: blend the craft height with the road ~9 m further on
@@ -2664,7 +2894,7 @@ export async function createRenderer(canvas, quality) {
       camera.position.set(cx + sx, cy + sy + (boosting ? Math.random() * 0.05 * (1 - wb) : 0), cz);
       tmpV.set(lx, ly, lz);
       camera.lookAt(tmpV);
-      camera.rotateZ((-k.steer * 0.045 * sp01 - (k.driftAmt || 0) * k.driftDir * 0.05) * (1 - wb));
+      camera.rotateZ((-k.steer * 0.045 * sp01 - (k.driftAmt || 0) * k.driftDir * 0.05 - (k.steer || 0) * 0.07 * glideA) * (1 - wb));
       const kk = kickT / KICK_T, fovF = fov + 4 * kk * kk;
       if (Math.abs(camera.fov - fovF) > 0.05) { camera.fov = fovF; camera.updateProjectionMatrix(); }
       updateFx(k, focusCol, dt);
@@ -2680,6 +2910,7 @@ export async function createRenderer(canvas, quality) {
   R.orbit = (dt) => {
     time += dt;
     if (dyn) cleanupRace();
+    tickSky(menuSky, dt);
     speedLines.visible = false; vig.visible = false; celebT = -1;
     tickShocks(dt);
     const t = R.track;
